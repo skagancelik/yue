@@ -687,10 +687,21 @@ def has_words(lyrics):
     return any(re.search(r"[^\W\d_]", line) for line in lyrics.splitlines() if not re.fullmatch(r"\s*\[[^\]]*\]\s*", line))
 
 
+# When the voice model (GAME) joined the melody extraction: a source extracted only before it is
+# extracted once more for a cover from the recording.
+VOICE_MODEL_SINCE = 1796852520   # 2026-12-09 21:42 UTC
+
+
 def queue_transcription(source, stop_after=False):
-    """A transcription of the source for a cover to be prepared from, unless it has one or one is
-    on its way. The GPU box runs it before the covers waiting for it."""
-    if source.get("transcript_key") or source.get("transcribe_status") in ("queued", "running"):
+    """A transcription of the source for a cover to be prepared from, unless one is on its way or it
+    has a good one: one by the voice model, or any made since the voice model came (when it could
+    not run, the box makes SheetSage2's alone, and that is not tried again). The GPU box runs it
+    before the covers waiting for it."""
+    if source.get("transcribe_status") in ("queued", "running"):
+        return
+    versions = transcript_versions(source)
+    if versions and (any(v.get("origin") == "voice" for v in versions)
+                     or int(versions[-1].get("at") or 0) >= VOICE_MODEL_SINCE):
         return
     create_transcription(source["id"], stop_after)
 
