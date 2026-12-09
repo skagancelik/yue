@@ -50,7 +50,7 @@ function layoutMap(abc, lyrics, layout) {
 async function openDaw() {
   const job = score.job;
   const item = scoreSource();
-  const lyrics = score.layout.lyrics ?? job.lyrics ?? "";
+  const lyrics = score.layout.lyrics ?? job.lyrics_sent ?? job.lyrics ?? "";
   stopScore();
   daw.design = null;
   startDaw({ ctx: "job", job, item, origin: "bu düzenlemenin notası", abc: score.abc, lyrics, map: layoutMap(score.abc, lyrics, score.layout), tracks: [], title: job.title });
@@ -77,6 +77,17 @@ async function openDesignDaw(item, design, lyrics = design.lyrics || "") {
     const at = own && design.lyrics_layout && design.lyrics_layout.at;
     if (!(at && at.length === daw.map.length) && daw.map.length) { daw.layoutFresh = true; renderDawBar(); }
     if (!own) { daw.layoutDirty = true; renderDawBar(); }
+    // A design opened for the first time (no layout yet) whose transcription sits off the beat:
+    // YuE2 reads the notes as written, so they are put on the beat first (ScoreModel.tidy) and the
+    // syllables laid out on the tidied notes. Both steps can be undone.
+    const grid = ScoreModel.gridCheck(daw.model);
+    if (own && daw.layoutFresh && grid.notes && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges)) {
+      tidyDaw();
+      daw.sel.clear();
+      dawChange({ map: Align.autoAlign(daw.tl, daw.lyrics), lyrics: daw.lyrics });
+      const now = ScoreModel.gridCheck(daw.model);
+      dawMsg(`Transkripsiyon vuruştan kaymıştı (vuruş dışında başlayan ${grid.offGrid}/${grid.notes} vokal notası${grid.meterChanges ? `, ${grid.meterChanges} farklı ölçü` : ""}); notalar vuruşa hizalandı (şimdi ${now.offGrid}) ve heceler yeniden yerleştirildi. Dinleyip kontrol et; istemezsen "Geri al" ile iki adım geri dön. Kaydet ile eser tasarımına yazılır.`);
+    }
     if (!own) dawMsg("Formdaki söz (eser tasarımında kayıtlı olandan farklı) melodiye otomatik yerleştirildi; Kaydet ile söz de eser tasarımına kaydedilir.");
   } catch (error) { report(error); }
 }
@@ -1574,6 +1585,39 @@ function tidyDaw() {
   dawMsg(`${parts.join("; ")}. Heceler notalarında kaldı. Dinleyip kontrol et; beğenmezsen "Geri al". Akorları melodiden önerdiysen, kaydettikten sonra "Melodiden öner"i yeniden çalıştır.`);
 }
 
+// The score as a MIDI file: Vocal (with its syllables as lyric events) and Ins, tempo, meter, key,
+// chords and sections as markers.
+function exportDawMidi() {
+  let bytes;
+  try { bytes = Midi.fromScore(daw.model, { syllables: LyricsLayout.allSyllables(daw.lyrics), map: daw.map }); }
+  catch (error) { dawMsg(`MIDI yazılamadı: ${error.message}`); return; }
+  // ASCII only: Chrome drops a download name with Turkish letters and saves it as "download".
+  const ascii = { ı: "i", İ: "I", ş: "s", Ş: "S", ğ: "g", Ğ: "G", ü: "u", Ü: "U", ö: "o", Ö: "O", ç: "c", Ç: "C" };
+  const name = ($("daw-title").textContent || "nota").trim().replace(/[ıİşŞğĞüÜöÖçÇ]/g, (c) => ascii[c]).normalize("NFKD")
+    .replace(/[^\x20-\x7e]/g, "").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "nota";
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([bytes], { type: "audio/midi" }));
+  link.download = `${name}.mid`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  dawMsg(`MIDI indirildi: ${link.download} (Vocal ${daw.tl.vocal.length} nota, Ins ${daw.tl.ins.length} nota, ${daw.tl.bpm} BPM).`);
+}
+
+// A MIDI file's melody becomes the Vocal (Midi.intoScore); the syllables follow their notes by time.
+function importDawMidi(bytes, fileName) {
+  if (scoreLocked()) return;
+  let out;
+  try { out = Midi.intoScore(daw.abc, bytes); } catch (error) { dawMsg(`MIDI okunamadı: ${error.message}`); return; }
+  const before = daw.tl.bpm;
+  try { dawScore(ScoreModel.parse(out.abc), null, null); } catch (error) { dawMsg(error.message); return; }
+  const how = out.mode === "beats"
+    ? `vuruşlarıyla geldi${out.bpm !== before ? `; tempo ${before} → ${out.bpm} BPM oldu (dosyanınki)` : ""}`
+    : `zamanıyla geldi ve notanın ${out.bpm} BPM vuruşuna oturtuldu${out.report && out.report.mode === "template" ? " (eski melodiyle hizalanarak)" : ""}`;
+  dawMsg(`«${fileName}» dosyasının ${out.track ? `«${out.track}» izindeki ` : ""}${out.notes} notası Vocal'a yüklendi, ${how}${out.ins ? "; Ins izi de yüklendi" : ""}. Heceleri yeniden oturtmak için "Otomatik yerleştir"; beğenmezsen "Geri al".`);
+}
+
 function closeDawMenu() {
   for (const menu of document.querySelectorAll(".daw-menu")) menu.remove();
 }
@@ -1964,6 +2008,13 @@ $("daw-undo").addEventListener("click", () => {
   if (lyricsChanged) renderDawWords();
 });
 $("daw-tidy").addEventListener("click", tidyDaw);
+$("daw-midi-out").addEventListener("click", exportDawMidi);
+$("daw-midi-in").addEventListener("click", () => { if (!scoreLocked()) $("daw-midi-file").click(); });
+$("daw-midi-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) importDawMidi(new Uint8Array(await file.arrayBuffer()), file.name);
+});
 $("daw-auto").addEventListener("click", () => {
   if (!confirm("Heceler melodinin cümlelerine göre yeniden yerleşsin mi? (Harf düzeltmeleri kalır; geri alınabilir.)")) return;
   daw.sel.clear();

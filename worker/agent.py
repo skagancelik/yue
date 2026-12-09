@@ -223,7 +223,7 @@ def claim(job):
 STAGE_TEXT = {
     "queued": "GPU sırasında",
     "running": "Başlıyor",
-    "transcribing": "Melodi çıkarılıyor (SheetSage2)",
+    "transcribing": "Melodi çıkarılıyor",
     "planning": "Nota planı yazılıyor",
     "semantic": "Şarkı üretiliyor",
     "synthesis": "Akustik sentez",
@@ -243,9 +243,16 @@ def process(job):
         # carries chords to play to, else "melody"; otherwise the recording is sent and the melody is
         # extracted from it.
         score = None
+        style, lyrics, cot = job["style"], job["lyrics"], job.get("cot") or "melody"
         if job.get("score_key"):
             score = s3.get_object(Bucket=BUCKET, Key=job["score_key"])["Body"].read().decode("utf-8")
-        else:
+            # Prepared from the recording on an earlier attempt: the lyrics and style made with it.
+            lyrics, style = job.get("lyrics_sent") or lyrics, job.get("style_sent") or style
+        elif job.get("prepare"):
+            prepared = prepare_from_recording(job, work)
+            if prepared:
+                score, lyrics, style, cot = prepared["abc"], prepared["lyrics"], prepared["style"], prepared["cot"]
+        if score is None:
             source = work / Path(job["upload_key"]).name
             s3.download_file(BUCKET, job["upload_key"], str(source))
         update_job(job_id, stage="submitting", message="Modele gönderiliyor")
@@ -259,8 +266,8 @@ def process(job):
             if score is not None:
                 response = requests.post(
                     f"{TURBO}/v1/jobs", headers=headers, timeout=120,
-                    json={"style": job["style"], "lyrics": job["lyrics"], "seed": int(job["seed"]),
-                          "cot": job.get("cot") or "melody", "abc": score, **guidance})
+                    json={"style": style, "lyrics": lyrics, "seed": int(job["seed"]),
+                          "cot": cot, "abc": score, **guidance})
             else:
                 with source.open("rb") as handle:
                     response = requests.post(
@@ -301,7 +308,10 @@ def process(job):
         if status["status"] == "failed":
             error = status.get("error") or {}
             message = error.get("message") or ""
-            if score is not None:
+            if score is not None and job.get("prepare"):
+                message = (f"Model kayıttan hazırlanan notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
+                           "Tekrar deneyin ya da bestede bir eser tasarımı açıp notayı kontrol edin.")
+            elif score is not None:
                 message = (f"Model düzeltilmiş notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
                            "Notayı kontrol edin veya bestenin notasını özgün haline döndürün.")
             elif not message or message.startswith("Inference failed"):
@@ -343,6 +353,49 @@ def process(job):
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(job_id, None)
         touch()
+
+
+PREPARE_TIMEOUT = 120
+
+
+def prepare_from_recording(job, work):
+    """A cover from the recording with words to sing, prepared like an eser tasarımı in one step:
+    the source's newest SheetSage2 transcription (queued before the cover by the API) and the job's
+    lyrics go through worker/prepare.js (the studio's own Arrange.fromRecording): the lyrics laid on
+    the sung phrases, sections named by their tags, unsung parts given to the instrument, one
+    syllable per note. Returns {abc, lyrics, style, cot} or None, and then the cover is YuE2-Turbo's
+    own from the recording, as before (the reason is kept on the job)."""
+    def skip(reason):
+        log("prepare skipped", job["id"], reason)
+        update_job(job["id"], prepare_report=[{"kind": "warn", "text": reason}])
+        return None
+    try:
+        source = table.get_item(Key={"id": job.get("source_id") or "-"}).get("Item")
+        versions = transcript_versions(source) if source else []
+        if not versions:
+            error = (source or {}).get("transcribe_error")
+            return skip("Kaydın melodisi notaya çıkarılamadı" + (f" ({error})" if error else "")
+                        + "; sözler YuE2'ye hazırlanmadan, kayıttan doğrudan gönderildi.")
+        update_job(job["id"], stage="preparing", message="Sözler melodiye yerleştiriliyor")
+        abc_in, request = work / "transcript.abc", work / "prepare.json"
+        s3.download_file(BUCKET, versions[-1]["key"], str(abc_in))
+        request.write_text(json.dumps({"lyrics": job["lyrics"], "style": job["style"]}), encoding="utf-8")
+        result = subprocess.run(["node", str(APP / "worker/prepare.js"), str(abc_in), str(request)],
+                                capture_output=True, text=True, timeout=PREPARE_TIMEOUT)
+        if result.returncode != 0:
+            log("prepare failed:", result.stderr[-2000:])
+            lines = [l for l in result.stderr.strip().splitlines() if l.strip()]
+            return skip("Sözler melodiye yerleştirilemedi (" + (lines[-1][-200:] if lines else f"kod {result.returncode}")
+                        + "); kayıttan doğrudan gönderildi.")
+        prepared = json.loads(result.stdout)
+        key = f"outputs/{job['id']}/input.abc"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=prepared["abc"].encode("utf-8"), ContentType="text/plain; charset=utf-8")
+        update_job(job["id"], score_key=key, score_from="auto", lyrics_sent=prepared["lyrics"], style_sent=prepared["style"],
+                   cot=prepared["cot"], prepare_report=prepared["report"][:20])
+        return prepared
+    except Exception as error:
+        traceback.print_exc()
+        return skip(f"Sözler melodiye yerleştirilemedi ({str(error)[:200]}); kayıttan doğrudan gönderildi.")
 
 
 MAX_TRANSCRIPTS = 20
@@ -394,46 +447,109 @@ def keep_transcript(source_id, abc):
         traceback.print_exc()   # never fails the cover
 
 
+VOICE_PYTHON = "/opt/yue/voice/.venv/bin/python"
+VOICE_MODEL = "/opt/yue/voice/model"   # GAME medium ONNX, installed by setup-voice.sh
+
+
+def voice_ready():
+    return Path("/opt/yue/voice/.installed").exists() and Path(VOICE_PYTHON).exists()
+
+
+def watched(command, what, output, **kwargs):
+    """Start a long subprocess writing its output to the file `output`; wait_watched() waits for it."""
+    with open(output, "w") as sink:
+        process = subprocess.Popen(command, stdout=sink, stderr=subprocess.STDOUT, text=True, **kwargs)
+    return {"what": what, "started": time.time(), "process": process, "output": output}
+
+
+def wait_watched(run):
+    """Wait for a watched() process with the box's heartbeat; its output, or RuntimeError with its last line."""
+    process = run["process"]
+    while process.poll() is None:
+        touch()
+        if time.time() - run["started"] > TRANSCRIBE_TIMEOUT:
+            process.kill()
+            raise RuntimeError(f"{run['what']} {TRANSCRIBE_TIMEOUT // 60} dakikada bitmedi, durduruldu; tekrar deneyin")
+        time.sleep(2)
+    output = Path(run["output"]).read_text(errors="replace")
+    if process.returncode != 0:
+        log(run["what"], "failed:", output[-3000:])
+        lines = [l for l in output.strip().splitlines() if l.strip()]
+        raise RuntimeError(f"{run['what']}: " + (lines[-1][-300:] if lines else f"kod {process.returncode}"))
+    return output
+
+
 def process_transcribe(task):
-    """SheetSage2 on one source recording; the score is kept on the source to be edited first."""
+    """The melody of one source recording, kept on the source to be edited first. Two models run side
+    by side: SheetSage2 (GPU) gives the song's tempo, meter, key and chords; the voice model GAME (CPU,
+    made for singing) gives the sung notes, hummed ones too. The sung notes go on SheetSage2's beat
+    grid (worker/voice-score.js) and become the newest version; SheetSage2's own score is kept as the
+    version before it. Either one alone still gives a score."""
     global stop_requested
     task_id, source_id = task["id"], task["source_id"]
     touch()
     work = WORK / task_id
     work.mkdir(parents=True, exist_ok=True)
+    voice_run = None
     try:
         source = table.get_item(Key={"id": source_id}).get("Item")
         if not source:
             raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
-        update_source(source_id, transcribe_status="running", transcribe_message="Melodi çıkarılıyor (SheetSage2)")
+        voice = voice_ready()
+        models = "SheetSage2 + ses modeli" if voice else "SheetSage2"
+        update_source(source_id, transcribe_status="running", transcribe_message=f"Melodi çıkarılıyor ({models})")
         update_job(task_id, stage="transcribing", message="Melodi çıkarılıyor")
         audio = work / Path(source["key"]).name
         s3.download_file(BUCKET, source["key"], str(audio))
+        started = time.time()
+        # The voice model runs on the CPU while SheetSage2 has the GPU.
+        notes = work / "voice-notes.json"
+        voice_run = watched([VOICE_PYTHON, str(APP / "worker/voice_notes.py"), VOICE_MODEL, str(audio), str(notes)],
+                            "Ses modeli", work / "voice.log", cwd=str(work)) if voice else None
         stop_turbo()   # YuE2 holds most of the GPU; SheetSage2 would fall back to the much slower CPU
         out = work / "transcript.abc"
         env = {**os.environ, "HF_HOME": "/opt/yue/hf"}   # the model cache YuE2-Turbo uses
-        started = time.time()
-        # Heartbeat while it runs: touch() keeps the box from idling off under a long transcription.
-        process = subprocess.Popen([TURBO_PYTHON, str(APP / "worker/transcribe.py"), str(audio), str(out)],
-                                   cwd="/opt/yue/turbo", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        sheet_error = None
         try:
-            while process.poll() is None:
-                touch()
-                if time.time() - started > TRANSCRIBE_TIMEOUT:
-                    process.kill()
-                    raise RuntimeError(f"Nota çıkarma {TRANSCRIBE_TIMEOUT // 60} dakikada bitmedi, durduruldu; tekrar deneyin")
-                time.sleep(2)
-        finally:
-            output = process.stdout.read() if process.stdout else ""
-        if process.returncode != 0 or not out.exists():
-            log("transcribe failed:", output[-3000:])
-            lines = [l for l in output.strip().splitlines() if l.strip()]
-            raise RuntimeError("Melodi çıkarılamadı: " + (lines[-1][-300:] if lines else f"kod {process.returncode}"))
-        text = out.read_text(encoding="utf-8")
-        if "V: Vocal" not in text or "V: Ins" not in text:
-            raise RuntimeError("SheetSage2 beklenen notayı üretmedi (Vocal/Ins sesleri yok)")
-        # A new version each time; the earlier extractions stay (transcript_versions).
-        save_transcript(table.get_item(Key={"id": source_id}).get("Item") or source, out, "sheetsage", time.time() - started)
+            wait_watched(watched([TURBO_PYTHON, str(APP / "worker/transcribe.py"), str(audio), str(out)],
+                                 "SheetSage2", work / "sheetsage.log", cwd="/opt/yue/turbo", env=env))
+            text = out.read_text(encoding="utf-8") if out.exists() else ""
+            if "V: Vocal" not in text or "V: Ins" not in text:
+                raise RuntimeError("SheetSage2 beklenen notayı üretmedi (Vocal/Ins sesleri yok)")
+        except Exception as error:
+            sheet_error = error
+            if not voice_run:
+                raise
+            log("sheetsage failed, the voice model's notes go on a tempo of their own:", error)
+        sheet_seconds = time.time() - started
+        voice_abc, voice_error = work / "voice.abc", None
+        if voice_run:
+            try:
+                wait_watched(voice_run)
+                report = subprocess.run(["node", str(APP / "worker/voice-score.js"), str(notes), str(voice_abc)]
+                                        + ([str(out)] if sheet_error is None else []),
+                                        capture_output=True, text=True, timeout=120)
+                if report.returncode != 0 or not voice_abc.exists():
+                    raise RuntimeError("Ses modelinin notaları vuruşa oturtulamadı: " + (report.stderr.strip().splitlines() or ["?"])[-1][-300:])
+                log("voice score", report.stdout[-500:])
+            except Exception as error:
+                voice_error = error
+                log("voice model failed:", error)
+        if sheet_error is not None and voice_error is not None:
+            raise RuntimeError(f"Melodi çıkarılamadı. {sheet_error} · {voice_error}")
+        # A new version each time; the earlier extractions stay (transcript_versions). The voice
+        # model's goes last, so it is the one a design or a cover from the recording starts from.
+        if sheet_error is None:
+            save_transcript(table.get_item(Key={"id": source_id}).get("Item") or source, out, "sheetsage", sheet_seconds)
+        if voice_run and voice_error is None:
+            save_transcript(table.get_item(Key={"id": source_id}).get("Item") or source, voice_abc, "voice", time.time() - started)
+        note = ""
+        if voice_error is not None:
+            note = f"Ses modeli çalışmadı ({str(voice_error)[:150]}); SheetSage2 notası kullanılıyor"
+        elif sheet_error is not None:
+            note = "SheetSage2 çalışmadı; ses modelinin notaları kendi bulduğu tempoya oturtuldu (akor yok)"
+        if note:
+            update_source(source_id, transcribe_message=f"Hazır · {note}")
         update_job(task_id, status="succeeded", stage="done", message="Hazır", finished_at=now())
         log("transcribe done", source_id, f"{time.time() - started:.0f}s")
     except Exception as error:
@@ -442,6 +558,8 @@ def process_transcribe(task):
         update_job(task_id, status="failed", stage="failed", message="Hata", error=str(error)[:500], finished_at=now())
     finally:
         stop_requested = bool(task.get("stop_after"))
+        if voice_run and voice_run["process"].poll() is None:
+            voice_run["process"].kill()
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(task_id, None)
         touch()

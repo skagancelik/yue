@@ -324,6 +324,9 @@
         <button type="button" data-mode="syllable" title="Tıklayınca tek hece seçilir (W)">Hece</button>
       </span>
       <span class="daw-spacer"></span>
+      <button type="button" id="daw-midi-out" class="btn ghost small" title="Notayı MIDI dosyası olarak indir: Vocal ve Ins izleri, tempo, ölçü, heceler (sözler) ve akorlar"><i data-icon="download"></i> MIDI indir</button>
+      <button type="button" id="daw-midi-in" class="btn ghost small" title="Bir MIDI dosyasının melodisini Vocal'a yükle (adı Vocal/melodi olan iz, yoksa en dolu iz). Vuruşa oturmuş dosya vuruşlarıyla, oturmamış olan zamanıyla gelir. Geri alınabilir."><i data-icon="upload"></i> MIDI'den nota</button>
+      <input type="file" id="daw-midi-file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
       <button type="button" id="daw-preview" class="btn ghost small" title="Bu eser tasarımından YuE2'ye gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> YuE2'ye gidecek hali</button>
       <span id="daw-origin" class="muted small"></span>
       <button type="button" id="daw-save" class="btn primary small" disabled><i data-icon="save"></i> Kaydet</button>
@@ -459,6 +462,7 @@
 
   <script src="icons.js"></script>
   <script src="score-model.js"></script>
+  <script src="midi.js"></script>
   <script src="lyrics-layout.js"></script>
   <script src="timeline.js"></script>
   <script src="align.js"></script>

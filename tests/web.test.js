@@ -6,6 +6,7 @@ global.LyricsLayout = require("../web/lyrics-layout.js");
 global.Timeline = require("../web/timeline.js");
 global.Align = require("../web/align.js");
 global.Arrange = require("../web/arrange.js");
+const Midi = require("../web/midi.js");
 
 // A SheetSage2-like score: a hummed two-bar intro in Vocal (Ins empty), a four-bar verse, a
 // four-bar chorus and a two-bar outro played by Ins. 4/4, L:1/32 (32 units a bar), 96 BPM.
@@ -103,8 +104,12 @@ test("compile: unsung intro goes to Ins, sections follow the lyrics, style gets 
   assert.deepStrictEqual(runs.map((r) => [r.label, r.sung]), [["intro", false], ["verse", true], ["chorus", true], ["outro", false]]);
   assert.strictEqual(model.bars[0].vocal, "Z");
   assert.strictEqual(model.bars[0].ins, "c8d8e8z8", "the hummed intro is played");
-  assert.strictEqual(out.style, "Turkish pop, male vocal, energetic strings in the chorus, soft piano, 96 BPM");
-  assert.ok(out.lyrics.startsWith("[Verse]\n"));
+  // The hummed intro and the outro are played: the style says so, the lyrics tag them with no words.
+  assert.strictEqual(out.style, "Turkish pop, male vocal, energetic strings in the chorus, soft piano, instrumental intro and outro with the melody on a lead instrument, 96 BPM");
+  assert.ok(out.lyrics.startsWith("[Intro]\n\n[Verse]\n") && out.lyrics.endsWith("\n\n[Outro]"), out.lyrics);
+  // A style that already says instrumental parts gets nothing more.
+  const own = Arrange.compile({ abc: ABC, lyrics: LYRICS, map, style: "pop, instrumental intro on saz" });
+  assert.strictEqual(own.style, "Turkish, pop, instrumental intro on saz, 96 BPM");
   // The syllables stay on the same notes (by time) in the compiled score.
   const tl2 = Timeline.build(out.abc);
   const again = Timeline.mapFromOnsets(tl2, out.at);
@@ -122,7 +127,7 @@ test("compile takes the sections from the timeline: the score's names, not the l
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
   assert.deepStrictEqual(out.structure.map((r) => [r.label, r.from, r.to, r.sung]),
     [["intro", 0, 1, false], ["verse", 2, 5, true], ["chorus", 6, 7, true], ["outro", 8, 11, false]]);
-  assert.strictEqual(out.lyrics, "[Verse]\nsevdim seni deli gibi gel artık\n\n[Chorus]\ngel gör beni aşkın");
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\nsevdim seni deli gibi gel artık\n\n[Chorus]\ngel gör beni aşkın\n\n[Outro]");
 });
 
 test("compile groups the lyrics by where they are sung: line breaks and untagged lyrics, loose syllables", () => {
@@ -132,7 +137,9 @@ test("compile groups the lyrics by where they are sung: line breaks and untagged
   assert.strictEqual(sylls.length, 14);
   const map = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, null, 18, 19];
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
-  assert.strictEqual(out.lyrics, "[Verse]\ngel gör be-ni aşkın ne yaptı bil\nmezsin\n\n[Chorus]\nsev dim");
+  // One line per sung phrase (a rest of an eighth or more ends one), not as the lines were typed;
+  // "be-ni" written to place syllables goes as the word "beni".
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\ngel gör beni aşkın ne\nyaptı bil mezsin\n\n[Chorus]\nsev dim\n\n[Outro]");
   // A score without section names: the sung bars are a verse, the bars around them intro and outro.
   const bare = ABC.replace(/^% \w+\n/gm, "");
   const plain = Arrange.compile({ abc: bare, lyrics, map: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], tracks: [], style: "pop" });
@@ -210,7 +217,7 @@ test("tidy puts a phrase back on the beat and folds a lone 2/4 bar away, keeping
 
 test("instrumentalVersion sends no words: the vocal melody goes to the instrument over the same chords", () => {
   const abc = "X:1\nL:1/8\nM:4/4\nQ:1/4=100\nK:C\n% verse\nV: Vocal\n\"C\"c2d2e2f2|\"G\"g4z4|\nV: Ins\nz4c'4|e4g4|\n";
-  const compiled = Arrange.compile({ abc, lyrics: "[Verse]\nbir iki üç dört beş", style: "Turkish, warm male vocal, soft piano, 100 BPM" });
+  const compiled = Arrange.compile({ abc, lyrics: "[Verse]\nbir iki üç dört beş", style: "Turkish, warm male vocal, soft piano, 100 BPM", options: { fit: false } });
   const out = Arrange.instrumentalVersion(compiled);
   const model = ScoreModel.parse(out.abc);
   assert.strictEqual(ScoreModel.voiceLine(model, "vocal").notes.length, 0);
@@ -300,6 +307,99 @@ test("compile hands the hum after the last syllable to the instrument note by no
   const sung = ScoreModel.sections(model).filter((r) => r.sung).map((r) => r.label);
   assert.deepStrictEqual(sung, ["verse", "chorus"]);
   assert.ok(out.report.some((r) => /söylenen notaların yanındaki/.test(r.text)));
+});
+
+test("fitLine: a repeated pitch starts a syllable, a passing note carries one, two share a long note", () => {
+  // L:1/32: e8 e8 d4 c4 | B16 A16 — six notes.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\ne8e8d4c4z8|B16A16|\nV: Ins\nZ2|\n";
+  const tl = Timeline.build(abc);
+  const fit = (text) => {
+    const sylls = LyricsLayout.allSyllables(text);
+    return Align.fitLine(tl, sylls, sylls.map((_, g) => g), Align.phrases(tl).map((p) => p.notes));
+  };
+  // Five syllables on six notes: the short passing c (after d) carries "la", the repeated e does not.
+  assert.deepStrictEqual(fit("sak la dım kal bim").notes, [0, 1, 2, 4, 5]);
+  // Seven syllables: two share the long last note, not a short one.
+  assert.deepStrictEqual(fit("sak la dım kal bim de ki").notes, [0, 1, 2, 3, 4, 5, 5]);
+});
+
+test("autoAlign lets a breath fall between words, not inside one", () => {
+  // Two phrases of three notes; the line has six syllables in words of 2 + 1 + 3.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8z8|e8d8c8z8|\nV: Ins\nZ2|\n";
+  const tl = Timeline.build(abc);
+  const map = Align.autoAlign(tl, "[Verse]\nbana dön gönlüme");
+  // "ba-na dön" on the first phrase, "gön-lü-me" on the second.
+  assert.deepStrictEqual(map, [0, 1, 2, 3, 4, 5]);
+});
+
+test("compile writes one syllable per note: a shared note split, a hum the instrument cannot take silenced, lines per phrase", () => {
+  // Verse: one line of 5 syllables on 4 notes (the long last one shared), then a hum over a busy Ins.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8g8|z8c8d8e8|z8f8e8d8|g8a8b8c'8|\nV: Ins\nZ3|C8D8E8F8|\n";
+  // Typed in two lines; sung in three phrases, "re" and "sin" on one note.
+  const lyrics = "[Verse]\nGel gö re\nsin bak bak sev da lar";
+  const map = [0, 1, 3, 3, 4, 5, 6, 7, 8];
+  const out = Arrange.compile({ abc, lyrics, map, tracks: [], style: "pop" });
+  const model = ScoreModel.parse(out.abc);
+  // The shared g8 went to "re" and "sin": g4 g4.
+  assert.strictEqual(model.bars[0].vocal, "c8d8e8g4g4");
+  // One line per sung phrase, not as the lines were typed.
+  assert.strictEqual(out.lyrics, "[Verse]\nGel gö re sin\nbak bak sev\nda lar");
+  // "lar" is held over up to three notes within a bar; the hum after that, while Ins plays, is
+  // rests, not notes YuE2 would put words on.
+  assert.strictEqual(model.bars[3].vocal, "g8a8z16");
+  assert.ok(out.report.some((r) => /ikiye bölündü/.test(r.text)));
+  assert.ok(out.report.some((r) => /susturuldu/.test(r.text)));
+});
+
+test("fromRecording: one step from a sung recording, the lyrics' tags name the sections and a hummed interlude is played", () => {
+  // The user's recording as SheetSage2 heard it: everything after the intro called "verse"; a
+  // verse line, a two-bar hum (the interlude he sings in place of the instrument), a chorus line.
+  const abc = `X:1
+T:
+M:4/4
+L:1/32
+Q:1/4=96
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:C
+% intro
+V: Vocal
+Z|
+V: Ins
+c32|
+% verse
+V: Vocal
+c8c8d8e8|f8e8d8z8|e8f8g8a8|g8f8e8z8|
+V: Ins
+Z4|
+V: Vocal
+c'8b8a8g8|a8g8f8z8|
+V: Ins
+Z2|
+`;
+  const lyrics = "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Nakarat]\nSevdim seni deli";
+  const out = Arrange.fromRecording({ abc, lyrics, style: "pop" });
+  const structure = out.structure.map((r) => `${r.label}:${r.from}-${r.to}${r.sung ? "*" : ""}`).join(" ");
+  assert.strictEqual(structure, "intro:0-0 verse:1-2* interlude:3-4 chorus:5-6*");
+  // The hum is the instrument's now; the words stay off it.
+  const model = ScoreModel.parse(out.abc);
+  assert.deepStrictEqual([model.bars[3].vocal, model.bars[4].vocal], ["Z", "Z"]);
+  assert.strictEqual(model.bars[4].ins, "g8f8e8z8");
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Chorus]\nSevdim seni deli");
+  assert.strictEqual(out.cot, "melody");
+  // Without the [Interlude] tag the same words still find their phrases here (the tags only help).
+  assert.ok(Align.lyricLines(lyrics).lines[1].gap);
+});
+
+test("worker/prepare.js prints the request YuE2 gets from a recording's score and the lyrics", () => {
+  const fs = require("fs"), os = require("os"), path = require("path"), { execFileSync } = require("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-"));
+  fs.writeFileSync(path.join(dir, "in.abc"), ABC);
+  fs.writeFileSync(path.join(dir, "req.json"), JSON.stringify({ lyrics: LYRICS, style: "pop" }));
+  const out = JSON.parse(execFileSync("node", [path.join(__dirname, "../worker/prepare.js"), path.join(dir, "in.abc"), path.join(dir, "req.json")], { encoding: "utf8" }));
+  assert.ok(/^\[Intro\]\n\n\[Verse\]\nGel gör beni aşkın/.test(out.lyrics), out.lyrics);
+  assert.ok(out.abc.includes("% verse") && out.style.startsWith("Turkish, pop"));
+  assert.ok(Array.isArray(out.report));
 });
 
 test("editNote place: a new note inside a rest, at a pitch", () => {
@@ -474,9 +574,11 @@ test("a melisma set in the timeline: the syllable is sung over that many notes, 
   const melisma = [null, null, null, null, 4, null, null, null];
   const out = Arrange.compile({ abc: ABC, lyrics, map, melisma, tracks: [], style: "pop" });
   const model = ScoreModel.parse(out.abc);
-  assert.deepStrictEqual([model.bars[4].vocal, model.bars[4].ins], ["e8e8z16", "z16f8g8"]);
+  // The repeated e8 e8 of the melisma is one held e16 (the syllable is not sung again); the
+  // returned melisma counts the notes of the sent score.
+  assert.deepStrictEqual([model.bars[4].vocal, model.bars[4].ins], ["e16z16", "z16f8g8"]);
   assert.strictEqual(model.bars[5].vocal, "Z");
-  assert.deepStrictEqual(out.melisma, melisma);
+  assert.strictEqual(out.melisma[4], 3);
   // Zero: only its own note; a melisma never reaches the next syllable's note.
   const none = Arrange.sungNotes(map, LyricsLayout.allSyllables(lyrics), Timeline.build(ABC), [null, null, null, null, 0, 9, null, null]);
   assert.deepStrictEqual([...none].sort((a, b) => a - b), [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23]);
@@ -503,6 +605,93 @@ test("carryLayout keeps the syllables on their notes when the lyrics are edited,
   assert.deepStrictEqual(LyricsLayout.carryLayout("b c", "a b c", [3, 4], 5).map, [2, 3, 4]);
   assert.deepStrictEqual(LyricsLayout.carryLayout("a b c", "a c", [0, 1, 2], 3).map, [0, 2]);
   assert.strictEqual(LyricsLayout.carryLayout("a b", "x y z", [0, 1], 3), null, "nothing left: laid out anew");
+});
+
+test("MIDI out and back: notes, tempo, meter, syllables, chords and sections survive the round trip", () => {
+  const abc = 'X:1\nL:1/16\nM:4/4\nQ:1/4=90\nK:G\n% verse\nV: Vocal\n"G"B4c4d8|"D"A16-|A4z12|\nV: Ins\nZ2|G,16|\n';
+  const model = ScoreModel.parse(abc);
+  const lyrics = "[Verse]\nmerhaba dünya";
+  const syllables = LyricsLayout.allSyllables(lyrics);
+  const bytes = Midi.fromScore(model, { syllables, map: [0, 1, 2, 3, null] });
+  const midi = Midi.parse(bytes);
+  assert.strictEqual(midi.ppq, 480);
+  assert.strictEqual(Math.round(60e6 / midi.tempos[0].us), 90);
+  assert.deepStrictEqual(midi.meters[0], { tick: 0, num: 4, den: 4 });
+  assert.deepStrictEqual(midi.keys[0], { tick: 0, sharps: 1, minor: false });
+  const vocal = midi.tracks.find((t) => t.name === "Vocal"), ins = midi.tracks.find((t) => t.name === "Ins");
+  assert.deepStrictEqual(vocal.notes.map((n) => [n.tick, n.ticks, n.midi]), [[0, 480, 71], [480, 480, 72], [960, 960, 74], [1920, 2400, 69]], "the tied A is one note");
+  assert.deepStrictEqual(ins.notes.map((n) => [n.tick, n.ticks, n.midi]), [[3840, 1920, 55]]);
+  assert.deepStrictEqual(vocal.lyrics.map((l) => l.text), ["mer-", "ha-", "ba ", "dün-"]);
+  assert.ok(vocal.markers.some((m) => m.text === "verse" && m.tick === 0) && vocal.markers.some((m) => m.text === "D" && m.tick === 1920));
+  // Back in: a file on its own grid comes in by beats, the score's tempo becomes the file's.
+  const back = Midi.intoScore('X:1\nL:1/8\nM:4/4\nQ:1/4=120\nK:C\nV: Vocal\nC8|\nV: Ins\nZ|\n', bytes);
+  assert.strictEqual(back.mode, "beats");
+  assert.strictEqual(back.bpm, 90);
+  assert.strictEqual(back.track, "Vocal");
+  const again = ScoreModel.parse(back.abc);
+  assert.deepStrictEqual(ScoreModel.voiceLine(again, "vocal").notes.map((n) => [n.u0, n.dur, n.midi]), [[0, 2, 71], [2, 2, 72], [4, 4, 74], [8, 10, 69]]);
+  assert.deepStrictEqual(ScoreModel.voiceLine(again, "ins").notes.map((n) => [n.u0, n.dur, n.midi]), [[16, 8, 55]]);
+  assert.ok(again.header.includes("Q:1/4=90"));
+});
+
+// Sung notes as a voice model gives them: off the grid by a few tens of ms, with small gaps.
+function sung(bpm, start, beats, jitter = 0.03) {
+  const q = 60 / bpm;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2 * jitter;
+  return beats.map(([b, len, midi]) => ({ t0: start + b * q + rnd(), t1: start + (b + len) * q - 0.06 + rnd(), midi: midi + 0.2 }));
+}
+const TUNE = [[0, 1, 67], [1, 1, 69], [2, 2, 71], [4, 0.5, 72], [4.5, 0.5, 71], [5, 1, 69], [6, 2, 67], [8, 1, 64], [9, 1, 67],
+  [10, 1.5, 69], [11.5, 0.5, 67], [12, 4, 64], [17, 1, 62], [18, 1, 64], [19, 1, 67], [20, 2, 69], [22, 2, 67], [24, 4, 62]];
+
+test("sung notes in seconds get a tempo, a beat and a key of their own, every note on a sixteenth", () => {
+  const out = Midi.toScore(sung(104, 1.37, TUNE));
+  assert.strictEqual(out.bpm, 104);
+  assert.strictEqual(out.key, "G");
+  const notes = ScoreModel.voiceLine(ScoreModel.parse(out.abc), "vocal").notes;
+  assert.strictEqual(notes.length, TUNE.length);
+  // L:1/16: a beat is 4 units. Same rhythm as sung, short gaps inside a phrase held over, the rest (beat 16) kept.
+  // A note before a rest may end a sixteenth early (the singer lets go before the beat).
+  notes.forEach((n, k) => {
+    const [b, len, midi] = TUNE[k], next = TUNE[k + 1];
+    const held = next && next[0] - (b + len) < 0.5;
+    const want = ((held ? next[0] : b + len) - b) * 4;
+    assert.deepStrictEqual([n.u0 - notes[0].u0, n.midi], [b * 4, midi], `note ${k}`);
+    assert.ok(held ? n.dur === want : Math.abs(n.dur - want) <= 1, `note ${k}: ${n.dur} units, want ${want}`);
+  });
+  assert.strictEqual(notes[0].u0 % 4, 0, "the first note on a beat");
+  assert.deepStrictEqual(ScoreModel.gridCheck(ScoreModel.parse(out.abc)).offGrid, 0);
+});
+
+test("sung notes go on a template's grid: its tempo, chords and Ins stay, its melody found in the recording", () => {
+  const template = 'X:1\nL:1/16\nM:4/4\nQ:1/4=104\nK:G\n% verse\nV: Vocal\n"G"G4A4B8|"C"c2B2A4G8|"Em"E4G4A6G2|"Em"E16|\nV: Ins\nZ3|z8D8|\n';
+  // The same tune sung 0.8 s into the recording and a bit slower (1%).
+  const notes = sung(104, 0, TUNE.slice(0, 12)).map((n) => ({ t0: n.t0 * 1.01 + 0.8, t1: n.t1 * 1.01 + 0.8, midi: n.midi }));
+  const out = Midi.toScore(notes, { template });
+  assert.strictEqual(out.report.mode, "template");
+  assert.ok(Math.abs(out.report.shift - 0.8) < 0.05 && Math.abs(out.report.scale - 1.01) < 0.004, JSON.stringify(out.report));
+  const model = ScoreModel.parse(out.abc);
+  assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["G", "C", "Em", "Em"]);
+  assert.deepStrictEqual(ScoreModel.voiceLine(model, "ins").notes.map((n) => [n.u0, n.dur]), [[56, 8]]);
+  assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes.slice(0, 4).map((n) => [n.u0, n.midi]), [[0, 67], [4, 69], [8, 71], [16, 72]]);
+});
+
+test("an unquantized MIDI file comes into the open score by time, on its grid", () => {
+  // A file at 120 BPM whose notes are 30 ms late and early: not on its own grid.
+  const ppq = 480, sec = (t) => Math.round(t * 2 * ppq);
+  const notes = sung(100, 0.5, TUNE.slice(0, 8)).map((n) => ({ tick: sec(n.t0), ticks: sec(n.t1) - sec(n.t0), midi: Math.round(n.midi), vel: 90 }));
+  const bytes = Midi.write({ ppq, bpm: 120, tracks: [{ name: "Piano", channel: 0, notes: [{ tick: 0, ticks: 100, midi: 40 }] }, { name: "Lead vocal", channel: 1, notes }] });
+  const out = Midi.intoScore('X:1\nL:1/8\nM:4/4\nQ:1/4=100\nK:C\nV: Vocal\nZ4|\nV: Ins\nZ4|\n', bytes);
+  assert.strictEqual(out.mode, "time");
+  assert.strictEqual(out.track, "Lead vocal");
+  assert.strictEqual(out.bpm, 100);
+  const got = ScoreModel.voiceLine(ScoreModel.parse(out.abc), "vocal").notes;
+  assert.deepStrictEqual(got.map((n) => n.midi), TUNE.slice(0, 8).map((n) => n[2]));
+  assert.deepStrictEqual(got.map((n) => n.u0 - got[0].u0), [0, 2, 4, 8, 9, 10, 12, 16], "eighth-note units, the rhythm as played");
+});
+
+test("a broken MIDI file says so", () => {
+  assert.throws(() => Midi.parse(new Uint8Array([1, 2, 3, 4])), /MIDI dosyası değil/);
 });
 
 let failed = 0;

@@ -437,7 +437,10 @@ function scoreSummary(item) {
   if (item.transcribe_status === "failed" && !item.has_score) return { text: `Nota çıkarılamadı: ${item.transcribe_error || "bilinmeyen hata"}`, error: true };
   if (!item.has_score) return { text: "Melodi henüz notaya çıkarılmadı. Çıkarınca ilk eser tasarımı ondan oluşur; notayı, sözleri ve izleri orada hazırlarsın." };
   const versions = (item.transcripts || []).length;
-  return { text: `Melodi notaya çıkarıldı${versions > 1 ? ` (${versions} çıkarma)` : ""}` };
+  const last = (item.transcripts || [])[versions - 1];
+  const by = last ? ` (son çıkarma: ${ORIGIN_TEXT[last.origin] || last.origin})` : "";
+  const note = /^Hazır · /.test(item.transcribe_message || "") ? `. ${item.transcribe_message.slice(8)}` : "";
+  return { text: `Melodi notaya çıkarıldı${versions > 1 ? `, ${versions} çıkarma` : ""}${by}${note}` };
 }
 
 // What a design holds, in one line.
@@ -505,6 +508,9 @@ async function borrowChords(item, design, button) {
   } catch (error) { report(error); }
   finally { button.disabled = false; }
 }
+
+// Which model a melody extraction came from.
+const ORIGIN_TEXT = { voice: "ses modeli GAME", sheetsage: "SheetSage2", cover: "kapak üretimi" };
 
 function renderDesigns(box, item) {
   const list = sourceDesigns(item);
@@ -594,7 +600,7 @@ function renderDesigns(box, item) {
     name.maxLength = 80;
     name.oninput = () => { designForm.name = name.value; };
     const start = el("select", "small-select");
-    start.append(...versions.map((v, k) => new Option(`v${k + 1} melodi çıkarmasından · ${fmtStamp(v.at)}${v.active ? " (son kullanılan)" : ""}`, `transcript:${v.id}`)),
+    start.append(...versions.map((v, k) => new Option(`v${k + 1} melodi çıkarmasından (${ORIGIN_TEXT[v.origin] || v.origin}) · ${fmtStamp(v.at)}${v.active ? " (son kullanılan)" : ""}`, `transcript:${v.id}`)),
       ...list.map((d) => new Option(`«${d.name}» kopyası`, `copy:${d.id}`)));
     if (designForm.start === "transcript:") designForm.start = `transcript:${(versions.find((v) => v.active) || versions[versions.length - 1] || {}).id || ""}`;
     start.value = designForm.start;
@@ -732,7 +738,7 @@ function updateCreate() {
     ? `GPU açık · düzenleme başına ~1–3 dk`
     : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants > 1 ? ` (${variants} varyasyon birlikte)` : ""}`;
   const design = selectedDesign();
-  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından";
+  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından (sözler melodiye otomatik yerleşir)";
   if (instrumentalChosen()) $("create-note").textContent += design ? " · enstrümantal (söz gitmez)" : " · enstrümantal için eser tasarımı seç";
 }
 
@@ -749,7 +755,7 @@ function renderPrep() {
   const busy = transcribing(item);
   const lines = [];
   if (!design) {
-    lines.push("Ses kaydından: YuE2 melodiyi kayıttan kendisi çıkarır; söz ve stil formdan gider. Eser tasarımı kullanılmaz.");
+    lines.push("Ses kaydından, tek adımda: kaydın melodisi notaya çıkarılır, sözler söylenen cümlelere otomatik yerleşir ve bölümler sözdeki etiketlere göre adlandırılır; mırıldanan ya da çalınan ara melodiler enstrümana geçer. Ara bölümleri sözde boş bir etiketle yaz ([Intro], [Interlude], [Solo], [Outro]); sözlerin onlara kaymasını önler.");
     if (busy) lines.push(`${transcribeText(item)}.`);
     else if (item.has_score) lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen aşağıdaki bestede bir eser tasarımı seç: \"Bununla düzenle\".");
     else lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen önce notayı çıkar; ilk eser tasarımı ondan oluşur.");
@@ -825,7 +831,8 @@ async function prepareDesign(design, style, lyrics = "", instrumental = instrume
     try { map = Timeline.mapFromOnsets(Timeline.build(abc), design.lyrics_layout.at); } catch (error) { map = null; }
     melisma = design.lyrics_layout.melisma || null;
   } else lyrics = lyrics || design.lyrics || "";
-  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free" });
+  // An instrumental plays the notes as written: no syllables to fit them to.
+  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : {} });
   return instrumental ? Arrange.instrumentalVersion(compiled) : compiled;
 }
 
@@ -1230,7 +1237,7 @@ function fillJob(node, job) {
   error.classList.toggle("hidden", !job.error);
   error.textContent = job.error || "";
   const from = job.design_name ? ` · eser tasarımı «${job.design_name}»${job.cot === "full" ? " · akorlarıyla" : ""}`
-    : { prepared: " · hazırlanmış nota", edited: " · düzeltilmiş nota", transcript: " · çıkarılmış nota" }[job.score_from] || (job.status ? " · ses kaydından" : "");
+    : { prepared: " · hazırlanmış nota", edited: " · düzeltilmiş nota", transcript: " · çıkarılmış nota", auto: " · ses kaydından, sözler otomatik yerleşti" }[job.score_from] || (job.status ? " · ses kaydından" : "");
   const meta = node.querySelector(".meta");
   meta.textContent = fmtAgo(job.created_at) + from + (job.instrumental ? " · enstrümantal" : "") + (job.cfg_scale ? ` · stile bağlılık ${job.cfg_scale}` : "");
   if (job.seed != null) {
@@ -1370,7 +1377,7 @@ function layLyrics() {
   if (layout.at) {
     try { layout = { ...layout, map: Timeline.mapFromOnsets(Timeline.build(score.abc), layout.at) }; } catch (error) { /* laid out automatically */ }
   }
-  score.words = LyricsLayout.layOut(score.abc, layout.lyrics ?? score.job.lyrics, layout);
+  score.words = LyricsLayout.layOut(score.abc, layout.lyrics ?? score.job.lyrics_sent ?? score.job.lyrics, layout);
 }
 
 function stopScore() {
@@ -1405,6 +1412,7 @@ function drawScore() {
     : {
       prepared: "Zaman çizgisinde hazırlanan nota (YuE2'ye verilen nota). Akor içermez.",
       edited: "Bestenin düzeltilmiş notası (YuE2'ye verilen nota). Akor içermez.",
+      auto: `Kayıttan çıkarılıp sözlere göre otomatik hazırlanan nota (YuE2'ye verilen nota). Akor içermez.${(score.job.prepare_report || []).map((r) => " " + r.text).join("")}`,
     }[score.job.score_from] || "Besteden çıkarılan melodi (YuE2'ye verilen nota). Akor içermez.";
   if (!total) status += " Bu düzenlemede söz yok.";
   else if (withLyrics) status += ` Sözler tahmini yerleştirildi: ${placed}/${total} hece bir notaya denk geldi.`;
