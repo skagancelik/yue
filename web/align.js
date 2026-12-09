@@ -16,7 +16,12 @@
 const Align = (() => {
   const sectionName = (text) => LyricsLayout.sectionName(text);
 
-  // [{ gs: [syllable indices], section, first }]: the lyric lines that have syllables.
+  // Tags that name a part the instruments play ([Interlude], [Gitar solo], [Ara müzik] …).
+  const PLAYED_TAG = /intro|outro|interlude|instrumental|solo|break|bridge music|ara|giri[sş]|biti[sş]|enstr[uü]man|m[uü]zik|music|melod/i;
+
+  // [{ gs: [syllable indices], section, first, gap, played }]: the lyric lines that have syllables.
+  // gap: a tag with no words of its own, or one naming a played part, comes before the line (the
+  // song plays something there); played: the tags before it, for naming that part.
   function lyricLines(lyrics) {
     const sylls = LyricsLayout.allSyllables(lyrics);
     const starts = [0];
@@ -26,15 +31,29 @@ const Align = (() => {
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; }
       return lo;
     };
+    // The tag lines, and whether words follow each before the next tag.
+    const tags = [];
+    let offset = 0;
+    for (const raw of lyrics.split("\n")) {
+      const tag = raw.trim().match(/^\[([^\]]+)\]$/);
+      if (tag) tags.push({ at: offset, name: tag[1].trim(), words: false });
+      else if (tags.length && [...raw].some((ch) => /\p{L}/u.test(ch))) tags[tags.length - 1].words = true;
+      offset += raw.length + 1;
+    }
     const lines = [];
     let last = null;
     sylls.forEach((syl, g) => {
       const line = lineAt(syl.from);
       if (!last || last.line !== line) {
-        last = { line, gs: [], section: syl.section, first: !lines.length || lines[lines.length - 1].section !== syl.section };
+        const after = last ? last.end : -1;
+        const between = tags.filter((t) => t.at > after && t.at < syl.from);
+        const played = between.filter((t) => !t.words || PLAYED_TAG.test(t.name));
+        last = { line, gs: [], section: syl.section, first: !lines.length || lines[lines.length - 1].section !== syl.section,
+          gap: played.length > 0, played: played.map((t) => t.name) };
         lines.push(last);
       }
       last.gs.push(g);
+      last.end = syl.to;
     });
     return { lines, sylls };
   }
@@ -152,33 +171,43 @@ const Align = (() => {
       return ps[j].name ? -0.5 : 0.3;
     };
     const skip = (i, j) => (i === 0 || i === L ? 0.3 : 1) * ps[j].notes.length + (i === 0 || i === L ? 0 : 1);
+    // A line after a played part ([Interlude] …) should not start right where the line before it
+    // ended: the state remembers whether a phrase was left out since the last line (f = 1).
+    const GAP_MISSED = 4;
     const INF = Infinity;
-    const dp = Array.from({ length: L + 1 }, () => new Array(P + 1).fill(INF));
-    const back = Array.from({ length: L + 1 }, () => new Array(P + 1).fill(null));
-    dp[0][0] = 0;
-    const relax = (i, j, cost, step) => { if (cost < dp[i][j]) { dp[i][j] = cost; back[i][j] = step; } };
+    const dp = Array.from({ length: L + 1 }, () => Array.from({ length: P + 1 }, () => [INF, INF]));
+    const back = Array.from({ length: L + 1 }, () => Array.from({ length: P + 1 }, () => [null, null]));
+    dp[0][0][0] = 0;
+    const relax = (i, j, f, cost, step) => { if (cost < dp[i][j][f]) { dp[i][j][f] = cost; back[i][j][f] = step; } };
+    const gapCost = (i, f) => (i > 0 && i < L && lines[i].gap && !f ? GAP_MISSED : 0);
     for (let i = 0; i <= L; i++) {
       for (let j = 0; j <= P; j++) {
-        const here = dp[i][j];
-        if (here === INF) continue;
-        if (j < P) relax(i, j + 1, here + skip(i, j), { type: "skip", i, j });
-        if (i < L) {
-          for (let k = 1; k <= 4 && j + k <= P; k++) {
-            const f = fitOf(`${i}`, lines[i].gs, j, k);
-            relax(i + 1, j + k, here + f.cost + 0.7 * (k - 1) + bonus(i, j), { type: "line", i, j, k, f });
+        for (let f = 0; f < 2; f++) {
+          const here = dp[i][j][f];
+          if (here === INF) continue;
+          // Before a line after a played part, leaving its phrases out costs little.
+          const cheap = i < L && i > 0 && lines[i].gap;
+          if (j < P) relax(i, j + 1, 1, here + (cheap ? 0.3 * ps[j].notes.length : skip(i, j)), { type: "skip", i, j, f });
+          if (i < L) {
+            for (let k = 1; k <= 4 && j + k <= P; k++) {
+              const fit = fitOf(`${i}`, lines[i].gs, j, k);
+              relax(i + 1, j + k, 0, here + fit.cost + 0.7 * (k - 1) + bonus(i, j) + gapCost(i, f), { type: "line", i, j, k, f: fit, from: f });
+            }
           }
-        }
-        if (i + 1 < L && j < P && lines[i].section === lines[i + 1].section) {
-          const f = fitOf(`${i}+`, [...lines[i].gs, ...lines[i + 1].gs], j, 1);
-          relax(i + 2, j + 1, here + f.cost + 1.2 + bonus(i, j), { type: "pair", i, j, f });
+          if (i + 1 < L && j < P && lines[i].section === lines[i + 1].section && !lines[i + 1].gap) {
+            const fit = fitOf(`${i}+`, [...lines[i].gs, ...lines[i + 1].gs], j, 1);
+            relax(i + 2, j + 1, 0, here + fit.cost + 1.2 + bonus(i, j) + gapCost(i, f), { type: "pair", i, j, f: fit, from: f });
+          }
         }
       }
     }
     const steps = [];
-    for (let i = L, j = P; i || j;) {
-      const step = back[i][j];
+    const endF = dp[L][P][0] <= dp[L][P][1] ? 0 : 1;
+    for (let i = L, j = P, f = endF; i || j;) {
+      const step = back[i][j][f];
       if (!step) break;
       steps.push(step);
+      f = step.type === "skip" ? step.f : step.from;
       i = step.i;
       j = step.j;
     }
@@ -255,7 +284,7 @@ const Align = (() => {
     return { map: out, pushed, lost };
   }
 
-  return { autoAlign, fitLine, phrases, lyricLines, flow, wordOf, range };
+  return { autoAlign, fitLine, phrases, lyricLines, flow, wordOf, range, PLAYED_TAG };
 })();
 
 if (typeof module !== "undefined") module.exports = Align;

@@ -50,7 +50,7 @@ function layoutMap(abc, lyrics, layout) {
 async function openDaw() {
   const job = score.job;
   const item = scoreSource();
-  const lyrics = score.layout.lyrics ?? job.lyrics ?? "";
+  const lyrics = score.layout.lyrics ?? job.lyrics_sent ?? job.lyrics ?? "";
   stopScore();
   daw.design = null;
   startDaw({ ctx: "job", job, item, origin: "bu düzenlemenin notası", abc: score.abc, lyrics, map: layoutMap(score.abc, lyrics, score.layout), tracks: [], title: job.title });

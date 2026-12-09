@@ -346,6 +346,57 @@ test("compile writes one syllable per note: a shared note split, a hum the instr
   assert.ok(out.report.some((r) => /susturuldu/.test(r.text)));
 });
 
+test("fromRecording: one step from a sung recording, the lyrics' tags name the sections and a hummed interlude is played", () => {
+  // The user's recording as SheetSage2 heard it: everything after the intro called "verse"; a
+  // verse line, a two-bar hum (the interlude he sings in place of the instrument), a chorus line.
+  const abc = `X:1
+T:
+M:4/4
+L:1/32
+Q:1/4=96
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:C
+% intro
+V: Vocal
+Z|
+V: Ins
+c32|
+% verse
+V: Vocal
+c8c8d8e8|f8e8d8z8|e8f8g8a8|g8f8e8z8|
+V: Ins
+Z4|
+V: Vocal
+c'8b8a8g8|a8g8f8z8|
+V: Ins
+Z2|
+`;
+  const lyrics = "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Nakarat]\nSevdim seni deli";
+  const out = Arrange.fromRecording({ abc, lyrics, style: "pop" });
+  const structure = out.structure.map((r) => `${r.label}:${r.from}-${r.to}${r.sung ? "*" : ""}`).join(" ");
+  assert.strictEqual(structure, "intro:0-0 verse:1-2* interlude:3-4 chorus:5-6*");
+  // The hum is the instrument's now; the words stay off it.
+  const model = ScoreModel.parse(out.abc);
+  assert.deepStrictEqual([model.bars[3].vocal, model.bars[4].vocal], ["Z", "Z"]);
+  assert.strictEqual(model.bars[4].ins, "g8f8e8z8");
+  assert.strictEqual(out.lyrics, "[Verse]\nGel gör beni aşkın\n\n[Chorus]\nSevdim seni deli");
+  assert.strictEqual(out.cot, "melody");
+  // Without the [Interlude] tag the same words still find their phrases here (the tags only help).
+  assert.ok(Align.lyricLines(lyrics).lines[1].gap);
+});
+
+test("worker/prepare.js prints the request YuE2 gets from a recording's score and the lyrics", () => {
+  const fs = require("fs"), os = require("os"), path = require("path"), { execFileSync } = require("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-"));
+  fs.writeFileSync(path.join(dir, "in.abc"), ABC);
+  fs.writeFileSync(path.join(dir, "req.json"), JSON.stringify({ lyrics: LYRICS, style: "pop" }));
+  const out = JSON.parse(execFileSync("node", [path.join(__dirname, "../worker/prepare.js"), path.join(dir, "in.abc"), path.join(dir, "req.json")], { encoding: "utf8" }));
+  assert.ok(/^\[Verse\]\nGel gör beni aşkın/.test(out.lyrics), out.lyrics);
+  assert.ok(out.abc.includes("% verse") && out.style.startsWith("Turkish, pop"));
+  assert.ok(Array.isArray(out.report));
+});
+
 test("editNote place: a new note inside a rest, at a pitch", () => {
   const model = ScoreModel.parse(ABC);
   // Intro bar 1 ends with a rest (z8): put a 4-unit c (MIDI 72) 4 units into it.

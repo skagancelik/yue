@@ -246,6 +246,9 @@ def public_job(job):
     # browser), "edited" (the source's corrected score), "transcript" (the source's saved transcription),
     # or none (the recording was transcribed in the job). Older jobs with a score only had edited ones.
     out["score_from"] = job.get("score_from") or ("edited" if job.get("score_key") else None)
+    # A cover prepared from the recording in one step: what YuE2 got, and what was done for it.
+    out["prepare_report"] = job.get("prepare_report") or []
+    out["lyrics_sent"] = job.get("lyrics_sent")
     out["edited_score"] = bool(job.get("score_key"))
     out["liked"] = bool(job.get("liked"))
     out["note"] = job.get("note") or ""
@@ -387,6 +390,11 @@ def create_jobs(body):
         raise HttpError(400, "instrumental true/false olmalı")
     if instrumental and score_text is None:
         raise HttpError(400, "Enstrümantal yalnızca bir eser tasarımının notasıyla yapılabilir")
+    # A cover from the recording with words to sing is prepared on the GPU box like an eser tasarımı,
+    # in one step: the recording's melody is transcribed (once per source, before the cover), the
+    # lyrics are laid on its phrases and named by their tags (worker/prepare.js), then YuE2 gets that
+    # score. Without a transcription the cover falls back to YuE2-Turbo's own.
+    prepare = bool(source_id) and score_text is None and not score_key and has_words(lyrics)
     seed = body.get("seed")
     if seed is None:
         seed = int.from_bytes(os.urandom(4), "big") & 0x7FFFFFFF
@@ -418,6 +426,8 @@ def create_jobs(body):
             else:
                 s3.copy_object(Bucket=BUCKET, Key=job["score_key"], CopySource={"Bucket": BUCKET, "Key": score_key},
                                ContentType="text/plain; charset=utf-8", MetadataDirective="REPLACE")
+        if prepare:
+            job["prepare"] = True
         if cot == "full":
             job["cot"] = "full"
         if instrumental:
@@ -434,6 +444,8 @@ def create_jobs(body):
             job["stop_after"] = True
         table.put_item(Item=job)
         jobs.append(job)
+    if prepare:
+        queue_transcription(source, stop_after=False)
     gpu_state = ensure_gpu(quick=True)
     return {"jobs": [public_job(j) for j in jobs], "gpu": gpu_state}
 
@@ -658,6 +670,19 @@ def save_source_score(source_id, body):
     return public_source(get_item(source_id, SOURCES, "Beste bulunamadı"))
 
 
+def has_words(lyrics):
+    """Lyrics with something to sing, not only section tags."""
+    return any(re.search(r"[^\W\d_]", line) for line in lyrics.splitlines() if not re.fullmatch(r"\s*\[[^\]]*\]\s*", line))
+
+
+def queue_transcription(source, stop_after=False):
+    """A transcription of the source for a cover to be prepared from, unless it has one or one is
+    on its way. The GPU box runs it before the covers waiting for it."""
+    if source.get("transcript_key") or source.get("transcribe_status") in ("queued", "running"):
+        return
+    create_transcription(source["id"], stop_after)
+
+
 def request_transcription(source_id, body):
     """Queue SheetSage2 melody extraction of a source on its own, without making an arrangement.
     The score is kept on the source (transcript_key) to be edited before anything is generated."""
@@ -665,6 +690,12 @@ def request_transcription(source_id, body):
     stop_after = validate_flag(body, "stop_gpu", default=False)
     if source.get("transcribe_status") in ("queued", "running"):
         return {"source": public_source(source), "gpu": describe_gpu()["state"]}
+    create_transcription(source_id, stop_after)
+    gpu_state = ensure_gpu(quick=True)
+    return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
+
+
+def create_transcription(source_id, stop_after):
     created = now()
     task = {"id": uuid.uuid4().hex, "owner": TASKS, "kind": "transcribe", "source_id": source_id,
             "queue": "q", "status": "queued", "stage": "queued", "message": "Sırada",
@@ -675,8 +706,6 @@ def request_transcription(source_id, body):
     table.update_item(Key={"id": source_id},
                       UpdateExpression="SET transcribe_status = :q, transcribe_message = :m REMOVE transcribe_error",
                       ExpressionAttributeValues={":q": "queued", ":m": "Sırada"})
-    gpu_state = ensure_gpu(quick=True)
-    return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
 
 
 TRACK_TEXT = {"id": 40, "instrument": 80, "text": 300}

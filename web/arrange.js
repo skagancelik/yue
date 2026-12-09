@@ -532,6 +532,68 @@ const Arrange = (() => {
     return { abc: out, lyrics: outLyrics, style: finalStyle, cot, chords: cot === "full" ? had : 0, at: Timeline.onsets(tl, map), map, melisma, report, structure, language };
   }
 
+  // ---- straight from a recording, in one step
+  // A recording sung by the user (with its instrumental parts hummed or played) and the lyrics
+  // written with their tags ([Verse], [Chorus], [Interlude] …), made into a YuE2 request with no
+  // editing: the transcription is put on the beat when it is not, the lines are laid on the sung
+  // phrases (a played part named by a tag is left out between them), the score's sections are
+  // named by the lyrics' tags where those words are sung, and the rest is compile's work. The
+  // harmony is YuE2's own (cot=melody), like a cover from the recording.
+
+  // The lyrics' tags as the score's section names: each tagged lyric section from the bar of its
+  // first sung syllable to the bar of its last, and a played part ([Interlude], [Solo] …) on the
+  // bars between the lines around it.
+  function nameSections(model, tl, lyrics, map) {
+    const sections = LyricsLayout.lyricSections(lyrics);
+    const sylls = LyricsLayout.allSyllables(lyrics);
+    const barOf = (g) => (map[g] != null && tl.vocal[map[g]] ? tl.vocal[map[g]].bar : null);
+    // A syllable's phrase goes on to its last note (a held end): the bar that note is in.
+    const phraseEnd = new Map();
+    for (const p of Align.phrases(tl)) for (const n of p.notes) phraseEnd.set(n, tl.vocal[p.notes[p.notes.length - 1]].bar);
+    const endOf = (g) => (map[g] != null && phraseEnd.has(map[g]) ? phraseEnd.get(map[g]) : barOf(g));
+    const spans = sections.map((section, k) => {
+      const gs = sylls.map((syl, g) => (syl.section === k && barOf(g) != null ? g : null)).filter((g) => g != null);
+      return gs.length && section.tag ? { label: canon(section.tag), from: Math.min(...gs.map(barOf)), to: Math.max(...gs.map(endOf)) } : null;
+    });
+    let named = 0;
+    for (const span of spans) if (span && span.label) { model = ScoreModel.setSection(model, span.from, span.to, span.label); named++; }
+    const { lines } = Align.lyricLines(lyrics);
+    lines.forEach((line, i) => {
+      if (!i || !line.played.length) return;
+      const prev = lines[i - 1].gs.map(endOf).filter((b) => b != null);
+      const next = line.gs.map(barOf).filter((b) => b != null);
+      if (!prev.length || !next.length) return;
+      const from = Math.max(...prev) + 1, to = Math.min(...next) - 1;
+      const label = canon(line.played[line.played.length - 1]);
+      if (from <= to && label) model = ScoreModel.setSection(model, from, to, PLAYED.has(label) ? label : "interlude");
+    });
+    return { model, named };
+  }
+
+  function fromRecording({ abc, lyrics, style = "", tracks = [] }) {
+    const notes = [];
+    let model = ScoreModel.parse(abc);
+    const grid = ScoreModel.gridCheck(model);
+    if (grid.notes && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges)) {
+      const tidied = ScoreModel.tidy(model);
+      model = tidied.model;
+      const after = ScoreModel.gridCheck(model);
+      notes.push({ kind: "ok", text: `Melodi vuruşa hizalandı: vuruş dışında başlayan vokal notası ${grid.offGrid}/${grid.notes} → ${after.offGrid}${tidied.fixed ? `, ${tidied.fixed} farklı ölçü düzeltildi` : ""}.` });
+    }
+    let tl = Timeline.fromModel(model);
+    const sylls = LyricsLayout.allSyllables(lyrics);
+    const map = Align.autoAlign(tl, lyrics);
+    if (sylls.length) {
+      const named = nameSections(model, tl, lyrics, map);
+      model = named.model;
+      const placed = map.filter((n) => n != null).length;
+      notes.push({ kind: placed === sylls.length ? "ok" : "warn", text: `Sözün ${placed}/${sylls.length} hecesi kayıttaki melodiye otomatik yerleşti${named.named ? `; bölümler söz etiketlerine göre adlandırıldı (${named.named})` : ""}.` });
+    }
+    const compiled = compile({ abc: ScoreModel.serialize(model).text, lyrics, map, tracks, style, chords: false });
+    compiled.report = [...notes, ...compiled.report.filter((r) => !/kayıtlı hece yerleşimi yok/.test(r.text))];
+    return compiled;
+  }
+
   // An instrumental version of a compiled request: no words are sent, the melody the lyrics would
   // be sung on is played by the instrument voice over the same chords, sections and tempo, so the
   // backing leaves its places to the melody. Lyrics keep only their section tags; the style says
@@ -665,7 +727,7 @@ const Arrange = (() => {
     return { abc: ScoreModel.serialize(out).text, count: line.length, key: key.name };
   }
 
-  return { compile, plannedSections, syllableSections, instrumentalVersion, borrowChords, suggestChords, sungNotes, composeStyle, trackPhrase, scopeText, canon, tagText, INSTRUMENTS, FEELS, feelLabel, instrumentLabel };
+  return { compile, fromRecording, nameSections, plannedSections, syllableSections, instrumentalVersion, borrowChords, suggestChords, sungNotes, composeStyle, trackPhrase, scopeText, canon, tagText, INSTRUMENTS, FEELS, feelLabel, instrumentLabel };
 })();
 
 if (typeof module !== "undefined") module.exports = Arrange;

@@ -240,9 +240,16 @@ def process(job):
         # carries chords to play to, else "melody"; otherwise the recording is sent and the melody is
         # extracted from it.
         score = None
+        style, lyrics, cot = job["style"], job["lyrics"], job.get("cot") or "melody"
         if job.get("score_key"):
             score = s3.get_object(Bucket=BUCKET, Key=job["score_key"])["Body"].read().decode("utf-8")
-        else:
+            # Prepared from the recording on an earlier attempt: the lyrics and style made with it.
+            lyrics, style = job.get("lyrics_sent") or lyrics, job.get("style_sent") or style
+        elif job.get("prepare"):
+            prepared = prepare_from_recording(job, work)
+            if prepared:
+                score, lyrics, style, cot = prepared["abc"], prepared["lyrics"], prepared["style"], prepared["cot"]
+        if score is None:
             source = work / Path(job["upload_key"]).name
             s3.download_file(BUCKET, job["upload_key"], str(source))
         update_job(job_id, stage="submitting", message="Modele gönderiliyor")
@@ -256,8 +263,8 @@ def process(job):
             if score is not None:
                 response = requests.post(
                     f"{TURBO}/v1/jobs", headers=headers, timeout=120,
-                    json={"style": job["style"], "lyrics": job["lyrics"], "seed": int(job["seed"]),
-                          "cot": job.get("cot") or "melody", "abc": score, **guidance})
+                    json={"style": style, "lyrics": lyrics, "seed": int(job["seed"]),
+                          "cot": cot, "abc": score, **guidance})
             else:
                 with source.open("rb") as handle:
                     response = requests.post(
@@ -298,7 +305,10 @@ def process(job):
         if status["status"] == "failed":
             error = status.get("error") or {}
             message = error.get("message") or ""
-            if score is not None:
+            if score is not None and job.get("prepare"):
+                message = (f"Model kayıttan hazırlanan notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
+                           "Tekrar deneyin ya da bestede bir eser tasarımı açıp notayı kontrol edin.")
+            elif score is not None:
                 message = (f"Model düzeltilmiş notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
                            "Notayı kontrol edin veya bestenin notasını özgün haline döndürün.")
             elif not message or message.startswith("Inference failed"):
@@ -340,6 +350,49 @@ def process(job):
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(job_id, None)
         touch()
+
+
+PREPARE_TIMEOUT = 120
+
+
+def prepare_from_recording(job, work):
+    """A cover from the recording with words to sing, prepared like an eser tasarımı in one step:
+    the source's newest SheetSage2 transcription (queued before the cover by the API) and the job's
+    lyrics go through worker/prepare.js (the studio's own Arrange.fromRecording): the lyrics laid on
+    the sung phrases, sections named by their tags, unsung parts given to the instrument, one
+    syllable per note. Returns {abc, lyrics, style, cot} or None, and then the cover is YuE2-Turbo's
+    own from the recording, as before (the reason is kept on the job)."""
+    def skip(reason):
+        log("prepare skipped", job["id"], reason)
+        update_job(job["id"], prepare_report=[{"kind": "warn", "text": reason}])
+        return None
+    try:
+        source = table.get_item(Key={"id": job.get("source_id") or "-"}).get("Item")
+        versions = transcript_versions(source) if source else []
+        if not versions:
+            error = (source or {}).get("transcribe_error")
+            return skip("Kaydın melodisi notaya çıkarılamadı" + (f" ({error})" if error else "")
+                        + "; sözler YuE2'ye hazırlanmadan, kayıttan doğrudan gönderildi.")
+        update_job(job["id"], stage="preparing", message="Sözler melodiye yerleştiriliyor")
+        abc_in, request = work / "transcript.abc", work / "prepare.json"
+        s3.download_file(BUCKET, versions[-1]["key"], str(abc_in))
+        request.write_text(json.dumps({"lyrics": job["lyrics"], "style": job["style"]}), encoding="utf-8")
+        result = subprocess.run(["node", str(APP / "worker/prepare.js"), str(abc_in), str(request)],
+                                capture_output=True, text=True, timeout=PREPARE_TIMEOUT)
+        if result.returncode != 0:
+            log("prepare failed:", result.stderr[-2000:])
+            lines = [l for l in result.stderr.strip().splitlines() if l.strip()]
+            return skip("Sözler melodiye yerleştirilemedi (" + (lines[-1][-200:] if lines else f"kod {result.returncode}")
+                        + "); kayıttan doğrudan gönderildi.")
+        prepared = json.loads(result.stdout)
+        key = f"outputs/{job['id']}/input.abc"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=prepared["abc"].encode("utf-8"), ContentType="text/plain; charset=utf-8")
+        update_job(job["id"], score_key=key, score_from="auto", lyrics_sent=prepared["lyrics"], style_sent=prepared["style"],
+                   cot=prepared["cot"], prepare_report=prepared["report"][:20])
+        return prepared
+    except Exception as error:
+        traceback.print_exc()
+        return skip(f"Sözler melodiye yerleştirilemedi ({str(error)[:200]}); kayıttan doğrudan gönderildi.")
 
 
 MAX_TRANSCRIPTS = 20

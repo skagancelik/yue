@@ -17,7 +17,7 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 node tests/web.test.js
 python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py
 bash -n worker/setup.sh worker/boot.sh
-for f in web/*.js; do node --check "$f"; done
+for f in web/*.js worker/prepare.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).
 Worker/GPU değişiklikleri yalnız gerçek açılışta doğrulanır: PR'da "GPU'da denenmedi" diye açıkça yaz.

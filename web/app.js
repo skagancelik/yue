@@ -732,7 +732,7 @@ function updateCreate() {
     ? `GPU açık · düzenleme başına ~1–3 dk`
     : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants === 2 ? " (2 varyasyon birlikte)" : ""}`;
   const design = selectedDesign();
-  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından";
+  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından (sözler melodiye otomatik yerleşir)";
   if (instrumentalChosen()) $("create-note").textContent += design ? " · enstrümantal (söz gitmez)" : " · enstrümantal için eser tasarımı seç";
 }
 
@@ -749,7 +749,7 @@ function renderPrep() {
   const busy = transcribing(item);
   const lines = [];
   if (!design) {
-    lines.push("Ses kaydından: YuE2 melodiyi kayıttan kendisi çıkarır; söz ve stil formdan gider. Eser tasarımı kullanılmaz.");
+    lines.push("Ses kaydından, tek adımda: kaydın melodisi notaya çıkarılır, sözler söylenen cümlelere otomatik yerleşir ve bölümler sözdeki etiketlere göre adlandırılır; mırıldanan ya da çalınan ara melodiler enstrümana geçer. Ara bölümleri sözde boş bir etiketle yaz ([Intro], [Interlude], [Solo], [Outro]); sözlerin onlara kaymasını önler.");
     if (busy) lines.push(`${transcribeText(item)}.`);
     else if (item.has_score) lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen aşağıdaki bestede bir eser tasarımı seç: \"Bununla düzenle\".");
     else lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen önce notayı çıkar; ilk eser tasarımı ondan oluşur.");
@@ -1227,7 +1227,7 @@ function fillJob(node, job) {
   error.classList.toggle("hidden", !job.error);
   error.textContent = job.error || "";
   const from = job.design_name ? ` · eser tasarımı «${job.design_name}»${job.cot === "full" ? " · akorlarıyla" : ""}`
-    : { prepared: " · hazırlanmış nota", edited: " · düzeltilmiş nota", transcript: " · çıkarılmış nota" }[job.score_from] || (job.status ? " · ses kaydından" : "");
+    : { prepared: " · hazırlanmış nota", edited: " · düzeltilmiş nota", transcript: " · çıkarılmış nota", auto: " · ses kaydından, sözler otomatik yerleşti" }[job.score_from] || (job.status ? " · ses kaydından" : "");
   const meta = node.querySelector(".meta");
   meta.textContent = fmtAgo(job.created_at) + from + (job.instrumental ? " · enstrümantal" : "") + (job.cfg_scale ? ` · stile bağlılık ${job.cfg_scale}` : "");
   if (job.seed != null) {
@@ -1348,7 +1348,7 @@ function layLyrics() {
   if (layout.at) {
     try { layout = { ...layout, map: Timeline.mapFromOnsets(Timeline.build(score.abc), layout.at) }; } catch (error) { /* laid out automatically */ }
   }
-  score.words = LyricsLayout.layOut(score.abc, layout.lyrics ?? score.job.lyrics, layout);
+  score.words = LyricsLayout.layOut(score.abc, layout.lyrics ?? score.job.lyrics_sent ?? score.job.lyrics, layout);
 }
 
 function stopScore() {
@@ -1383,6 +1383,7 @@ function drawScore() {
     : {
       prepared: "Zaman çizgisinde hazırlanan nota (YuE2'ye verilen nota). Akor içermez.",
       edited: "Bestenin düzeltilmiş notası (YuE2'ye verilen nota). Akor içermez.",
+      auto: `Kayıttan çıkarılıp sözlere göre otomatik hazırlanan nota (YuE2'ye verilen nota). Akor içermez.${(score.job.prepare_report || []).map((r) => " " + r.text).join("")}`,
     }[score.job.score_from] || "Besteden çıkarılan melodi (YuE2'ye verilen nota). Akor içermez.";
   if (!total) status += " Bu düzenlemede söz yok.";
   else if (withLyrics) status += ` Sözler tahmini yerleştirildi: ${placed}/${total} hece bir notaya denk geldi.`;

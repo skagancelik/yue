@@ -5,10 +5,11 @@
 set -euo pipefail
 APP=/opt/yue/app
 
-if ! python3 -c "import boto3, requests" 2>/dev/null || ! command -v ffmpeg >/dev/null; then
+# nodejs runs worker/prepare.js (the studio's own lyrics-to-melody code) for covers from a recording.
+if ! python3 -c "import boto3, requests" 2>/dev/null || ! command -v ffmpeg >/dev/null || ! command -v node >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
-  apt-get install -y -q python3-boto3 python3-requests ffmpeg git curl jq
+  apt-get install -y -q python3-boto3 python3-requests ffmpeg git curl jq nodejs
 fi
 
 install -m 644 $APP/worker/yue-agent.service /etc/systemd/system/yue-agent.service
