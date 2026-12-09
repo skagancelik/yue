@@ -69,6 +69,8 @@ option { background: var(--panel-2); color: var(--text); }
 .toggle:hover { border-color: #3a3a4d; color: var(--text); }
 .toggle.on { background: rgba(255, 72, 0, .14); border-color: rgba(255, 72, 0, .5); color: var(--text); }
 .stems-state { display: grid; gap: 4px; }
+.lyric-check { margin: 4px 0 0; }
+.lyric-check.best { color: var(--ok); font-weight: 600; }
 .topnav { display: flex; gap: 4px; margin-right: auto; margin-left: 12px; }
 .topnav-item { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--muted);
   font: inherit; font-size: 14px; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer; transition: .15s; }

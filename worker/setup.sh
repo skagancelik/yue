@@ -77,6 +77,10 @@ fi
 if ! bash $(dirname "$0")/setup-separator.sh; then
   echo "::warn:: Vokal ayırıcı kurulamadı; cover üretimi etkilenmez"
 fi
+# 5. Lyric check (Whisper on the separated vocals). Optional too: a failure only disables it.
+if ! bash $(dirname "$0")/setup-asr.sh; then
+  echo "::warn:: Söz netliği ölçümü kurulamadı; cover üretimi etkilenmez"
+fi
 
 mkdir -p $YUE/data $YUE/work
 if [ ! -f $YUE/secret.env ]; then

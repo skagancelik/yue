@@ -730,7 +730,7 @@ function updateCreate() {
   const warm = state === "running" && ["ready", "busy"].includes(gpu.worker.state);
   $("create-note").textContent = warm
     ? `GPU açık · düzenleme başına ~1–3 dk`
-    : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants === 2 ? " (2 varyasyon birlikte)" : ""}`;
+    : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants > 1 ? ` (${variants} varyasyon birlikte)` : ""}`;
   const design = selectedDesign();
   $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından";
   if (instrumentalChosen()) $("create-note").textContent += design ? " · enstrümantal (söz gitmez)" : " · enstrümantal için eser tasarımı seç";
@@ -871,13 +871,13 @@ function showYuePreview(compiled, title, unsaved) {
   // chords, else "melody"; see worker/agent.py) and the seed of each variant.
   const seed = $("seed").value === "" ? null : Number($("seed").value), variants = Number($("variants").value);
   const cfg = $("cfg-scale").value === "" ? null : Number($("cfg-scale").value);
-  const seeds = seed == null ? "rastgele" : variants === 2 ? `${seed} ve ${seed + 7919}` : String(seed);
+  const seeds = seed == null ? "rastgele" : Array.from({ length: variants }, (_, k) => seed + k * 7919).join(", ");
   $("yp-request").replaceChildren(...[
     ["mod (cot)", compiled.cot === "full"
       ? `full: YuE2 bu melodiyi söyler/çalar, eşliği notadaki ${compiled.chords} akora göre çalar (enstrümanları stil belirler)`
       : "melody: YuE2 bu melodiyi söyler/çalar, eşliği (akorları, enstrümanları) kendisi uydurur"],
     ["stile bağlılık (cfg_scale)", cfg == null ? "normal (YuE2 varsayılanı, 1.0)" : `${cfg}: stil ve söz daha sıkı uygulanır; üretim daha yavaş`],
-    ["tohum (seed)", `${seeds}${variants === 2 ? " (2 varyasyon, her biri ayrı istek)" : ""}`],
+    ["tohum (seed)", `${seeds}${variants > 1 ? ` (${variants} varyasyon, her biri ayrı istek)` : ""}`],
     ["stil", `${compiled.style.length} karakter`], ["söz", `${compiled.lyrics.length} karakter`], ["nota", `${compiled.abc.split("\n").length} satır`],
   ].map(([k, v]) => { const row = document.createElement("div"); row.append(Object.assign(document.createElement("b"), { textContent: `${k}: ` }), v); return row; }));
   previewRequest = { style: compiled.style, lyrics: compiled.lyrics, abc: compiled.abc, cot: compiled.cot, seed, ...(cfg == null ? {} : { cfg_scale: cfg }) };
@@ -910,6 +910,8 @@ $("yp-copy").addEventListener("click", async () => {
 $("yp-close").addEventListener("click", () => $("yue-preview").close());
 $("yue-preview").addEventListener("click", (event) => { if (event.target === $("yue-preview")) $("yue-preview").close(); });
 $("variants").addEventListener("change", updateCreate);
+// The lyric check listens to the separated vocals: without the split there is nothing to hear.
+$("auto-stems").addEventListener("change", () => { $("lyric-check").disabled = !$("auto-stems").checked; });
 $("gen-kind").addEventListener("change", updateCreate);
 
 $("create").addEventListener("click", async () => {
@@ -923,6 +925,7 @@ $("create").addEventListener("click", async () => {
       variants: Number($("variants").value), seed, stems: $("auto-stems").checked,
       stop_gpu: $("stop-gpu").checked,
     };
+    if ($("lyric-check").checked && $("auto-stems").checked && !instrumentalChosen()) body.lyric_check = true;
     if ($("cfg-scale").value !== "") body.cfg_scale = Number($("cfg-scale").value);
     if (source.id) body.source_id = source.id;
     else { body.upload_key = source.key; body.source_name = source.name; }
@@ -1215,6 +1218,7 @@ function fillJob(node, job) {
   playButton.onclick = () => playJob(job);
 
   fillStems(node, job);
+  fillLyricCheck(node, job);
   fillNote(node, job);
   node.querySelector(".lyrics-btn").onclick = () => openLyrics(job);
   showCredit(node.querySelector(".job-credit"), jobCredit(job));
@@ -1278,6 +1282,25 @@ function fillStems(node, job) {
   const error = node.querySelector(".stems-error");
   error.classList.toggle("hidden", state !== "failed");
   error.textContent = state === "failed" ? `Vokal ayırma başarısız: ${job.stems_error || "bilinmeyen hata"}` : "";
+}
+
+// Söz netliği (worker/lyric_check.py): how close Whisper's hearing of the separated vocals is to
+// the lyrics sent. Among the variants of one request, the clearest is marked.
+function fillLyricCheck(node, job) {
+  const line = node.querySelector(".lyric-check");
+  const state = job.lyric_status;
+  line.classList.toggle("hidden", !state);
+  line.classList.remove("best", "error", "muted");
+  line.title = "";
+  if (!state) { line.textContent = ""; return; }
+  if (state === "running") { line.classList.add("muted"); line.textContent = "Söz netliği ölçülüyor (Whisper)"; return; }
+  if (state === "failed") { line.classList.add("error"); line.textContent = `Söz netliği ölçülemedi: ${job.lyric_error || "bilinmeyen hata"}`; return; }
+  if (job.lyric_score == null) { line.classList.add("muted"); line.textContent = "Söz netliği: ölçülecek söz yok"; return; }
+  const scored = jobs.filter((j) => j.group === job.group && j.lyric_score != null);
+  const best = scored.length > 1 && job.lyric_score === Math.max(...scored.map((j) => j.lyric_score));
+  line.classList.add(best ? "best" : "muted");
+  line.textContent = `Söz netliği %${job.lyric_score}` + (best ? ` · ${scored.length} düzenlemenin en neti` : "");
+  line.title = `Whisper'ın duyduğu: ${job.lyric_heard || "(hiçbir şey)"}\n\nPuan, duyulan metnin gönderilen sözlere harf harf yakınlığıdır; müziğin iyiliğini değil, sözlerin anlaşılırlığını ölçer.`;
 }
 
 // ---------------------------------------------------------------- lyrics modal

@@ -119,7 +119,7 @@
             <select id="cfg-scale" title="YuE2 stil metnine ve söze ne kadar sıkı uysun (cfg_scale)"><option value="">Normal</option><option value="1.2">Güçlü (1.2)</option><option value="1.5">Çok güçlü (1.5)</option></select>
           </label>
           <label>Varyasyon
-            <select id="variants"><option value="1">1 düzenleme</option><option value="2">2 düzenleme (farklı seed)</option></select>
+            <select id="variants" title="Aynı istekten kaç düzenleme yapılsın; her biri ayrı seed ile, ayrı GPU süresi"><option value="1">1 düzenleme</option><option value="2">2 düzenleme (farklı seed)</option><option value="3">3 düzenleme (farklı seed)</option><option value="4">4 düzenleme (farklı seed)</option></select>
           </label>
           <label>Seed <input id="seed" type="number" min="0" max="2147483647" placeholder="rastgele"></label>
         </div>
@@ -128,6 +128,7 @@
         <details class="advanced">
           <summary>Gelişmiş</summary>
           <label class="check"><input id="auto-stems" type="checkbox" checked> Altyapı ve vokalı da ayır <span class="muted small">(düzenleme başına ~3 dk ek GPU)</span></label>
+          <label class="check" title="Whisper ayrılmış vokali dinler; duyduğu metin gönderilen sözlere ne kadar yakınsa puan o kadar yüksek. Birden çok düzenlemede en net söyleneni işaretler."><input id="lyric-check" type="checkbox"> Söz netliğini ölç <span class="muted small">(vokal ayırmayla birlikte, düzenleme başına ~1 dk ek GPU; birden çok düzenlemede sözleri en net söyleneni işaretler)</span></label>
         </details>
 
         <label class="check"><input id="stop-gpu" type="checkbox" checked> Düzenleme sonunda GPU'yu durdur <span class="muted small">(vokal ayrımı ve sıradaki işler bitince hemen kapanır, boşta beklemez)</span></label>
@@ -262,6 +263,7 @@
           <div class="progress indeterminate stems-progress hidden"><div></div></div>
         </div>
         <div class="stems-error error small hidden"></div>
+        <div class="lyric-check small hidden"></div>
         <div class="job-foot">
           <button type="button" class="btn ghost small lyrics-btn"><i data-icon="file-text"></i> Sözler</button>
           <button type="button" class="btn ghost small score-btn hidden" title="Besteden çıkarılan melodiyi nota olarak göster"><i data-icon="music"></i> Nota</button>

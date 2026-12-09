@@ -38,6 +38,7 @@ SOURCES = "sources"
 STYLES = "styles"
 DESIGNS = "designs"        # a source's named scores to make covers from (score, lyrics, layout, tracks)
 MAX_DESIGNS = 40
+MAX_VARIANTS = 4           # variants of one request, each its own job with its own seed
 TASKS = "tasks"            # GPU queue items that are not covers (stem separation)
 STEM_KEYS = ("instrumental_key", "instrumental_mp3_key", "vocals_key")
 WORKER_ID = "__worker__"
@@ -238,7 +239,9 @@ def public_job(job):
         "id", "group", "title", "style", "lyrics", "seed", "status", "stage", "message", "error",
         "created_at", "started_at", "finished_at", "duration", "source_name", "tokens", "variant",
         "upload_key", "folder_id", "source_id", "stems_status", "stems_message", "stems_error", "lyrics_start", "lyrics_layout",
-        "style_base", "design_id", "design_name")}
+        "style_base", "design_id", "design_name", "lyric_status", "lyric_error", "lyric_heard")}
+    out["lyric_check"] = bool(job.get("lyric_check"))
+    out["lyric_score"] = int(job["lyric_score"]) if job.get("lyric_score") is not None else None
     out["instrumental"] = bool(job.get("instrumental"))
     out["cfg_scale"] = float(job["cfg_scale"]) if job.get("cfg_scale") is not None else None
     out["cot"] = job.get("cot") or ("melody" if job.get("score_key") else None)
@@ -365,8 +368,15 @@ def create_jobs(body):
     if not isinstance(stop_after, bool):
         raise HttpError(400, "stop_gpu true/false olmalı")
     variants = body.get("variants", 1)
-    if variants not in (1, 2):
-        raise HttpError(400, "variants 1 veya 2 olmalı")
+    if isinstance(variants, bool) or variants not in range(1, MAX_VARIANTS + 1):
+        raise HttpError(400, f"variants 1 ile {MAX_VARIANTS} arasında olmalı")
+    # Söz netliği: Whisper hears each variant's separated vocals and scores them against the
+    # lyrics (worker/lyric_check.py), so the clearest of several can be told apart. Needs the split.
+    lyric_check = body.get("lyric_check", False)
+    if not isinstance(lyric_check, bool):
+        raise HttpError(400, "lyric_check true/false olmalı")
+    if lyric_check and not auto_stems:
+        raise HttpError(400, "Söz netliği ölçümü için altyapı ve vokal ayırma açık olmalı")
     # The planning mode YuE2 gets with the score: "full" when the score carries chords to play to,
     # "melody" when it is the melody alone (the accompaniment is YuE2's own).
     cot = body.get("cot", "melody")
@@ -422,6 +432,8 @@ def create_jobs(body):
             job["cot"] = "full"
         if instrumental:
             job["instrumental"] = True
+        elif lyric_check:
+            job["lyric_check"] = True
         if cfg_scale is not None and cfg_scale != 1:
             job["cfg_scale"] = Decimal(str(round(float(cfg_scale), 2)))
         if style_base and style_base != style:

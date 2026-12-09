@@ -8,6 +8,7 @@ import json
 import os
 from decimal import Decimal
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -34,6 +35,8 @@ SEPARATOR_MODELS = "/opt/yue/sep/models"
 SEPARATOR_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"   # keep in sync with setup-separator.sh
 SEPARATOR_TIMEOUT = 10 * 60   # a 3 min song takes ~3 min on the L4; anything far beyond that is stuck
 TURBO_PYTHON = "/opt/yue/turbo/.venv/bin/python"
+ASR_PYTHON = "/opt/yue/asr/.venv/bin/python"
+ASR_TIMEOUT = 10 * 60         # well under a minute for a song on the GPU
 TRANSCRIBE_TIMEOUT = 20 * 60  # a few minutes on the GPU; the CPU fallback is much slower
 EXCLUSIVE = ("stems", "transcribe")   # these stop YuE2 to have the GPU to themselves and run alone
 
@@ -528,6 +531,8 @@ def process_stems(task):
         s3.upload_file(str(vocals), BUCKET, keys["vocals_key"], ExtraArgs={"ContentType": "audio/flac"})
         update_job(job_id, stems_status="succeeded", stems_message="Hazır",
                    stems_seconds=int(time.time() - started), **keys)
+        if job.get("lyric_check"):
+            check_lyrics(job, vocals, work)
         update_job(task_id, status="succeeded", stage="done", message="Hazır", finished_at=now())
         log("stems done", job_id, f"{time.time() - started:.0f}s")
     except Exception as error:
@@ -538,6 +543,36 @@ def process_stems(task):
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(task_id, None)
         touch()
+
+
+def check_lyrics(job, vocals, work):
+    """Söz netliği: Whisper hears the separated vocals; the score says how close that is to the
+    lyrics sent (worker/lyric_check.py). Runs while YuE2 is stopped for the split; a failure here
+    only marks the check, never the cover or its stems."""
+    job_id = job["id"]
+    try:
+        if not Path("/opt/yue/asr/.installed").exists():
+            raise RuntimeError("Söz netliği ölçümü bu sunucuda kurulu değil")
+        update_job(job_id, lyric_status="running")
+        sys.path.insert(0, str(APP / "worker"))
+        from lyric_check import language_of
+        lyrics = job.get("lyrics_sent") or job.get("lyrics") or ""
+        (work / "lyrics.txt").write_text(lyrics, encoding="utf-8")
+        out = work / "lyric-check.json"
+        result = subprocess.run(
+            [ASR_PYTHON, str(APP / "worker/lyric_check.py"), str(vocals), str(work / "lyrics.txt"),
+             language_of(job.get("style"), lyrics) or "-", str(out)],
+            capture_output=True, text=True, timeout=ASR_TIMEOUT,
+            env={**os.environ, "HF_HOME": "/opt/yue/asr/hf", "HF_HUB_OFFLINE": "1"})
+        if result.returncode != 0:
+            log("lyric check failed:", result.stdout[-2000:], result.stderr[-2000:])
+            raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or "Whisper başarısız")
+        found = json.loads(out.read_text(encoding="utf-8"))
+        update_job(job_id, lyric_status="succeeded", lyric_score=found["score"], lyric_heard=found["heard"][:4000])
+    except Exception as error:
+        traceback.print_exc()
+        message = "Whisper süre aşımına uğradı" if isinstance(error, subprocess.TimeoutExpired) else str(error)
+        update_job(job_id, lyric_status="failed", lyric_error=message[:300])
 
 
 def download(url, path, required=True):
