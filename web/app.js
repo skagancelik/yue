@@ -16,7 +16,6 @@ let gpu = null;
 let pollTimer = null;
 let view = { type: "folder", id: null, tab: "sources" };   // or {type: "liked"}
 let lastFolderId = null;
-const pendingEdit = new Set();   // freshly uploaded sources open their style/lyrics editor
 let uploads = [];                // uploads in flight: {name, fraction, error}
 
 try {
@@ -237,16 +236,6 @@ async function saveSourceText(item, style, lyrics, note, copyright) {
   return updated;
 }
 
-$("source-text-save").addEventListener("click", async () => {
-  if (!source || !source.id) return;
-  const note = $("create-note");
-  try {
-    await saveSourceText(source, $("style").value.trim(), $("lyrics").value.trim());
-    note.textContent = "Stil ve söz besteye kaydedildi";
-    renderSources();
-  } catch (error) { report(error); }
-});
-
 async function handleFile(file) {
   $("create-error").textContent = "";
   const folder = currentFolder();
@@ -314,10 +303,11 @@ async function uploadSources(files) {
       });
       await putWithProgress(signed.url, file, signed.content_type, (fraction) => { entry.fraction = fraction * 0.95; renderUploads(); });
       const saved = await api(`/folders/${folder.id}/sources`, {
-        method: "POST", body: JSON.stringify({ upload_key: signed.key, name: file.name, copyright: $("credit-upload").checked }),
+        method: "POST", body: JSON.stringify({ upload_key: signed.key, name: file.name, copyright: $("credit-create").checked }),
       });
       sources = [saved, ...sources];
-      pendingEdit.add(saved.id);
+      // One recording dropped with nothing picked yet: it is the one to make a cover from.
+      if (files.length === 1 && !source) selectSource(saved);
       uploads = uploads.filter((u) => u !== entry);
     } catch (error) {
       entry.error = "yüklenemedi: " + error.message;
@@ -328,10 +318,6 @@ async function uploadSources(files) {
 }
 
 $("source-upload").addEventListener("click", () => $("source-file").click());
-// The two upload places share one credit choice.
-for (const [from, to] of [["credit-create", "credit-upload"], ["credit-upload", "credit-create"]]) {
-  $(from).addEventListener("change", () => { $(to).checked = $(from).checked; });
-}
 $("source-file").addEventListener("change", (event) => { uploadSources([...event.target.files]); event.target.value = ""; });
 const sourcesBlock = $("sources-block");
 ["dragenter", "dragover"].forEach((type) => sourcesBlock.addEventListener(type, (e) => { e.preventDefault(); sourcesBlock.classList.add("over"); }));
@@ -357,7 +343,6 @@ function renderSources() {
   const list = sources.filter((s) => s.folder_id === folder.id);
   $("sources-count").textContent = list.length || "";
   $("sources-empty").classList.toggle("hidden", list.length > 0 || uploads.length > 0);
-  $("source-text-save").classList.toggle("hidden", !(source && source.id));
   const container = $("sources");
   const existing = new Map([...container.children].map((node) => [node.dataset.id, node]));
   container.replaceChildren(...list.map((item) => {
@@ -367,7 +352,6 @@ function renderSources() {
       node.dataset.id = item.id;
       node.querySelector("audio").src = item.url;
     }
-    if (pendingEdit.delete(item.id)) node.classList.add("editing");
     node.classList.toggle("selected", !!source && source.id === item.id);
     node.querySelector(".source-name").textContent = item.name;
     showCredit(node.querySelector(".source-credit"), item.copyright);
@@ -377,8 +361,16 @@ function renderSources() {
       fmtAgo(item.created_at)].filter(Boolean).join(" · ");
     fillSourceScore(node, item);
     const audioPicked = source && source.id === item.id && !source.design_id;
-    Icons.set(node.querySelector(".use"), audioPicked ? "check" : "headphones", audioPicked ? "Ses kaydından (seçili)" : "Ses kaydından düzenle");
-    node.querySelector(".use").onclick = () => { selectSource(item); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    const use = node.querySelector(".use");
+    Icons.set(use, audioPicked ? "check" : "headphones", audioPicked ? "Seçili" : "Bununla düzenle");
+    use.className = `btn small use ${audioPicked ? "ghost" : "primary"}`;
+    use.onclick = () => { selectSource(item); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    // The notes, designs and the saved text are tools for fixing things by hand: folded away,
+    // open only while one of them is in use.
+    const more = node.querySelector(".source-advanced");
+    const designCount = sourceDesigns(item).length;
+    more.querySelector("summary").textContent = `Gelişmiş: nota ve eser tasarımları${designCount ? ` (${designCount})` : ""}`;
+    if ((source && source.id === item.id && source.design_id) || node.classList.contains("editing") || (designForm && designForm.sourceId === item.id)) more.open = true;
     renderDesigns(node.querySelector(".designs"), item);
     // Do not overwrite what is being typed while the library refreshes.
     if (!node.classList.contains("editing")) {
@@ -393,7 +385,7 @@ function renderSources() {
       node.querySelector(".src-credit").checked = !!item.copyright;
     }
     node.querySelector(".rename").onclick = async () => {
-      const name = prompt("Beste adı", item.name);
+      const name = prompt("Kayıt adı", item.name);
       if (!name || !name.trim() || name.trim() === item.name) return;
       try {
         const updated = await api(`/sources/${item.id}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) });
@@ -403,7 +395,7 @@ function renderSources() {
     };
     node.querySelector(".edit-text").onclick = () => node.classList.toggle("editing");
     node.querySelector(".src-save").onclick = async () => {
-      const note = node.querySelector(".src-note");
+      const note = node.querySelector(".src-msg");
       try {
         await saveSourceText(item, node.querySelector(".src-style").value.trim(), node.querySelector(".src-lyrics").value.trim(),
           node.querySelector(".src-note").value.trim(), node.querySelector(".src-credit").checked);
@@ -414,7 +406,7 @@ function renderSources() {
       } catch (error) { note.textContent = error.message; }
     };
     node.querySelector(".remove").onclick = async () => {
-      if (!confirm(`"${item.name}" bestesi silinsin mi? (Düzenlemeler kalır.)`)) return;
+      if (!confirm(`"${item.name}" kaydı silinsin mi? (Düzenlemeler kalır.)`)) return;
       try {
         await api(`/sources/${item.id}`, { method: "DELETE" });
         sources = sources.filter((s) => s.id !== item.id);
@@ -547,47 +539,48 @@ function renderDesigns(box, item) {
     button("eye", "Önizle", "YuE2'ye gidecek hali: bu eser tasarımından YuE2'ye gönderilecek nota, söz ve stili gör", async () => {
       try { showYuePreview(await prepareDesign(design, $("style").value.trim() || item.style || ""), `${item.name} · ${design.name}`, false); } catch (error) { report(error); }
     });
-    button(picked ? "check" : null, picked ? "Seçili" : "Bununla düzenle", "Düzenleme bu eser tasarımıyla yapılsın", () => { selectDesign(item, design); window.scrollTo({ top: 0, behavior: "smooth" }); },
+    button(picked ? "check" : null, picked ? "Seçili" : "Bu tasarımla düzenle", "Düzenleme bu eser tasarımıyla yapılsın", () => { selectDesign(item, design); window.scrollTo({ top: 0, behavior: "smooth" }); },
       "btn small " + (picked ? "ghost" : "primary"));
-    // Chords: suggested from the design's own notes, or taken from a melody extraction with chords.
+    // The rest is occasional: chords, name, copy, ABC, delete, under one menu.
     const wrap = el("span", "menu-wrap");
-    const open = Icons.set(el("button", "btn ghost small menu-btn"), "piano", "Akorları ekle");
+    const open = el("button", "icon-btn menu-btn", null, "⋯");
     open.type = "button";
-    open.title = "Bu eser tasarımına akor ekle. Notalar, sözler ve hece yerleşimi değişmez.";
-    const menu = el("div", "menu chord-menu hidden");
-    const option = (icon, text, note, run) => {
-      const b = el("button", "menu-item");
-      b.type = "button";
-      b.append(Icons.set(el("div"), icon, text), el("div", "muted small", null, note));
-      b.onclick = (event) => { event.stopPropagation(); closeMenus(); run(); };
-      menu.append(b);
+    open.title = "Diğer işlemler";
+    open.setAttribute("aria-haspopup", "true");
+    const menu = el("div", "menu design-menu hidden");
+    const run = (fn) => (event) => { event.stopPropagation(); closeMenus(); fn(); };
+    menu.append(
+      menuLabel("Akor ekle (nota ve sözler değişmez)"),
+      menuItem("Melodiden öner", run(() => suggestChords(design, open)), "", "music"),
+      menuItem(versions.length ? "Kayıttan çıkarılanları al" : "Kayıttan çıkarılanları al (önce nota çıkar)", run(() => borrowChords(item, design, open)), "", "headphones"),
+      menuItem("Adını değiştir", run(async () => {
+        const name = prompt("Eser tasarımının adı", design.name);
+        if (!name || !name.trim() || name.trim() === design.name) return;
+        try { updateDesign(await api(`/designs/${design.id}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) })); } catch (error) { report(error); }
+      }), "", "pencil"),
+      menuItem("Kopyasını oluştur", run(async () => {
+        try { updateDesign(await api(`/sources/${item.id}/designs`, { method: "POST", body: JSON.stringify({ copy: design.id, name: `${design.name} (kopya)` }) })); } catch (error) { report(error); }
+      }), "", "copy"),
+      menuItem("ABC indir (sözsüz nota)", run(() => { const a = document.createElement("a"); a.href = design.score_download; a.click(); }), "", "download"),
+      menuItem("Sil", run(async () => {
+        if (!confirm(`"${design.name}" eser tasarımı silinsin mi? (Ondan yapılmış düzenlemeler kalır.)`)) return;
+        try {
+          await api(`/designs/${design.id}`, { method: "DELETE" });
+          designs = designs.filter((d) => d.id !== design.id);
+          if (source && source.design_id === design.id) clearSource();
+          renderSources();
+        } catch (error) { report(error); }
+      }), "danger", "trash-2"),
+    );
+    open.onclick = (event) => {
+      event.stopPropagation();
+      const was = menu.classList.contains("hidden");
+      closeMenus();
+      menu.classList.toggle("hidden", !was);
+      open.setAttribute("aria-expanded", String(was));
     };
-    option("music", "Melodiden öner", "Anında, ses dosyası gerekmez: notalara uyan akorlar tahmin edilir", () => suggestChords(design, open));
-    option("headphones", "Kayıttan çıkarılanları al", versions.length ? "Akorlu bir melodi çıkarması gerekir (Yeniden çıkar)" : "Önce bestenin melodisi notaya çıkarılmalı", () => borrowChords(item, design, open));
-    open.onclick = (event) => { event.stopPropagation(); const was = menu.classList.contains("hidden"); closeMenus(); menu.classList.toggle("hidden", !was); };
     wrap.append(open, menu);
     actions.append(wrap);
-    button("pencil", "", "Adını değiştir", async () => {
-      const name = prompt("Eser tasarımının adı", design.name);
-      if (!name || !name.trim() || name.trim() === design.name) return;
-      try { updateDesign(await api(`/designs/${design.id}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) })); } catch (error) { report(error); }
-    }, "icon-btn");
-    button("copy", "", "Kopyasını oluştur (nota, söz, yerleşim ve izlerle)", async () => {
-      try { updateDesign(await api(`/sources/${item.id}/designs`, { method: "POST", body: JSON.stringify({ copy: design.id, name: `${design.name} (kopya)` }) })); } catch (error) { report(error); }
-    }, "icon-btn");
-    const download = Icons.set(el("a", "icon-btn"), "download");
-    download.href = design.score_download;
-    download.title = "ABC dosyasını indir (sözsüz nota)";
-    actions.append(download);
-    button("trash-2", "", "Sil", async () => {
-      if (!confirm(`"${design.name}" eser tasarımı silinsin mi? (Ondan yapılmış düzenlemeler kalır.)`)) return;
-      try {
-        await api(`/designs/${design.id}`, { method: "DELETE" });
-        designs = designs.filter((d) => d.id !== design.id);
-        if (source && source.design_id === design.id) clearSource();
-        renderSources();
-      } catch (error) { report(error); }
-    }, "icon-btn danger");
     row.append(main, actions);
     return row;
   });
@@ -633,6 +626,10 @@ function fillSourceScore(node, item) {
   line.classList.remove("hidden");
   line.classList.toggle("error", !!summary.error);
   node.querySelector(".source-progress").classList.toggle("hidden", !summary.busy);
+  // An extraction under way is shown on the card itself, not only inside the folded tools.
+  const busy = node.querySelector(".source-busy");
+  busy.textContent = summary.busy ? summary.text : "";
+  busy.classList.toggle("hidden", !summary.busy);
   const button = node.querySelector(".score-act");
   button.classList.toggle("hidden", !!summary.busy);
   button.disabled = false;
@@ -738,8 +735,10 @@ function updateCreate() {
     ? `GPU açık · düzenleme başına ~1–3 dk`
     : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants > 1 ? ` (${variants} varyasyon birlikte)` : ""}`;
   const design = selectedDesign();
-  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · ses kaydından (sözler melodiye otomatik yerleşir)";
+  $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · kayıttan";
   if (instrumentalChosen()) $("create-note").textContent += design ? " · enstrümantal (söz gitmez)" : " · enstrümantal için eser tasarımı seç";
+  // A setting changed from its default is said here, so the folded Ayarlar hide nothing that matters.
+  if (instrumentalChosen() || $("cfg-scale").value || $("seed").value) $("create-advanced").open = true;
 }
 
 const selectedItem = () => source && source.id && sources.find((s) => s.id === source.id);
@@ -755,14 +754,11 @@ function renderPrep() {
   const busy = transcribing(item);
   const lines = [];
   if (!design) {
-    lines.push("Ses kaydından, tek adımda: kaydın melodisi notaya çıkarılır, sözler söylenen cümlelere otomatik yerleşir ve bölümler sözdeki etiketlere göre adlandırılır; mırıldanan ya da çalınan ara melodiler enstrümana geçer. Ara bölümleri sözde boş bir etiketle yaz ([Intro], [Interlude], [Solo], [Outro]); sözlerin onlara kaymasını önler.");
+    lines.push("Kayıttan, tek adımda: melodi kayıttan alınır, sözler söylediğin yerlere otomatik yerleşir, sözsüz ara melodileri enstrüman çalar.");
     if (busy) lines.push(`${transcribeText(item)}.`);
-    else if (item.has_score) lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen aşağıdaki bestede bir eser tasarımı seç: \"Bununla düzenle\".");
-    else lines.push("Notayı, hece yerleşimini ve izleri kendin belirlemek istersen önce notayı çıkar; ilk eser tasarımı ondan oluşur.");
   } else {
     lines.push(`Eser tasarımı «${design.name}»: ${designSummary(design)}`);
     const chords = designChords(design);
-    if (chords === 0) lines.push("Eşlik: bu notada akor yok, eşliği YuE2 uyduracak. Şarkının kendi akorlarıyla denemek için bestede \"Yeniden çıkar\"a bas (yeni çıkarmalar akorları da alır), sonra o çıkarmadan yeni bir eser tasarımı oluştur.");
     const lyrics = $("lyrics").value.trim(), edited = editorLyrics(design);
     if (edited && lyrics && lyrics !== edited) lines.push('<span class="warn">Formdaki söz eser tasarımındakinden farklı. Düzenleme eser tasarımındaki sözle ve hece yerleşimiyle yapılır. Formdakini kullanmak istiyorsan "Eser tasarımını aç" ile aç (formdaki söz açılır), hecelerini yerleştirip kaydet.</span>');
     else if (edited) lines.push("Nota, söz, hece yerleşimi, hecesiz ölçüler (enstrümana verilir), bölüm adları ve izler eser tasarımından alınıp YuE2'nin okuyacağı notaya, söze ve stile çevrilecek.");
@@ -776,8 +772,6 @@ function renderPrep() {
     $("prep-harmony-select").value = design.harmony === "free" ? "free" : "chords";
   }
   $("prep-progress").classList.toggle("hidden", !busy);
-  $("prep-transcribe").classList.toggle("hidden", busy || !!design || item.has_score);
-  Icons.set($("prep-transcribe"), "music", "Notayı çıkar (eser tasarımı için)");
   $("prep-daw").classList.toggle("hidden", !design);
   $("prep-preview").classList.toggle("hidden", !design);
 }
@@ -790,7 +784,6 @@ $("prep-harmony-select").addEventListener("change", () => {
   const design = selectedDesign();
   if (design) setHarmony(design, $("prep-harmony-select").value);
 });
-$("prep-transcribe").addEventListener("click", () => { const item = selectedItem(); if (item) transcribeSource(item, $("prep-transcribe")); });
 $("prep-daw").addEventListener("click", () => {
   const item = selectedItem(), design = selectedDesign();
   if (!item || !design) return;
@@ -927,7 +920,7 @@ $("create").addEventListener("click", async () => {
   try {
     const seed = $("seed").value === "" ? undefined : Number($("seed").value);
     const body = {
-      folder_id: currentFolder().id, title: $("title").value.trim(),
+      folder_id: currentFolder().id, title: $("title").value.trim() || (source.name || "").replace(/\.[^.]+$/, ""),
       style: $("style").value.trim(), lyrics: $("lyrics").value.trim(),
       variants: Number($("variants").value), seed, stems: $("auto-stems").checked,
       stop_gpu: $("stop-gpu").checked,
@@ -951,6 +944,10 @@ $("create").addEventListener("click", async () => {
     }
     const result = await api("/jobs", { method: "POST", body: JSON.stringify(body) });
     jobs = [...result.jobs, ...jobs];
+    // The recording remembers the style and lyrics it was last made with, so the next cover from it
+    // starts from them; no separate save step.
+    const item = !design && selectedItem();
+    if (item && (item.style !== body.style || item.lyrics !== body.lyrics)) saveSourceText(item, body.style, body.lyrics).catch((error) => console.warn(error));
     view = { ...view, tab: "jobs" };
     try { localStorage.setItem("yue.view", JSON.stringify(view)); } catch (_) {}
     window.scrollTo({ top: 0 });
@@ -1247,7 +1244,7 @@ function fillJob(node, job) {
     seed.className = "seed-link";
     seed.textContent = `seed ${job.seed}`;
     seed.title = "Bu seed'i Üretim ayarlarına yaz (aynı seed + farklı ayar = farkı duyarsın)";
-    seed.onclick = () => { $("seed").value = String(job.seed); $("seed").focus(); $("seed").scrollIntoView({ block: "center", behavior: "smooth" }); updateCreate(); };
+    seed.onclick = () => { $("create-advanced").open = true; $("seed").value = String(job.seed); $("seed").focus(); $("seed").scrollIntoView({ block: "center", behavior: "smooth" }); updateCreate(); };
     meta.append(" · ", seed);
   }
   node.querySelector(".rename").onclick = async () => {

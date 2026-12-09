@@ -50,13 +50,13 @@
         <h2>Düzenleme yap</h2>
         <p class="muted small folder-hint">Şarkı: <b id="create-folder-name"></b></p>
 
-        <label class="field-label">1 · Beste</label>
+        <label class="field-label">1 · Ses kaydı</label>
         <div id="drop" class="drop">
           <input id="file" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff">
           <div id="drop-empty">
             <div class="drop-icon"><i data-icon="upload"></i></div>
             <div><b>Ses dosyası sürükle</b> veya tıkla</div>
-            <div class="muted small">MP3, WAV, FLAC, M4A… en fazla 40 MB. Melodi bu besteden çıkarılır; dosya şarkının altında saklanır.</div>
+            <div class="muted small">Söylediğin kayıt: sözlü yerler ve mırıldanan ara melodilerle. MP3, WAV, M4A… en fazla 40 MB.</div>
           </div>
           <div id="drop-file" class="hidden">
             <div class="file-row"><span id="file-name"></span><button type="button" id="file-clear" class="link">değiştir</button></div>
@@ -77,18 +77,12 @@
             <span id="prep-harmony-count" class="muted"></span>
           </label>
           <div class="prep-actions">
-            <button type="button" id="prep-transcribe" class="btn ghost small hidden" title="Yalnızca melodiyi notaya çevir ve bestede sakla; düzenleme yapma"><i data-icon="music"></i> Sadece notayı çıkar</button>
             <button type="button" id="prep-daw" class="btn ghost small hidden" title="Seçili eser tasarımının notasını, hecelerini ve izlerini zaman çizgisinde hazırla"><i data-icon="sliders-horizontal"></i> Eser tasarımını aç</button>
             <button type="button" id="prep-preview" class="btn ghost small hidden"><i data-icon="eye"></i> YuE2'ye gidecek hali</button>
           </div>
         </div>
 
-        <label class="check credit-check"><input id="credit-create" type="checkbox" checked> Söz &amp; Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır</label>
-
-        <label class="field-label" for="title">2 · Başlık</label>
-        <input id="title" type="text" maxlength="120" placeholder="Örn. Gece Yarısı (synthwave düzenleme)">
-
-        <label class="field-label" for="style">3 · Stil</label>
+        <label class="field-label" for="style">2 · Stil</label>
         <div class="style-sets">
           <select id="style-set" aria-label="Stil seti"><option value="">Kayıtlı stil seti seç…</option></select>
           <button type="button" id="style-save" class="btn ghost small" title="Yazdığın stili set olarak kaydet">Kaydet</button>
@@ -96,7 +90,7 @@
         </div>
         <textarea id="style" rows="3" maxlength="2000" placeholder="Örn: Acoustic Guitar, Strings, Stereo, Minimalist, HiRes Audio, Catchy Drums, Brilliant"></textarea>
 
-        <label class="field-label" for="lyrics">4 · Şarkı sözleri</label>
+        <label class="field-label" for="lyrics">3 · Şarkı sözleri</label>
         <div class="tagbar">
           <span class="muted small">Bölüm ekle:</span>
           <button type="button" class="chip tag" data-tag="[Intro]">Intro</button>
@@ -104,38 +98,38 @@
           <button type="button" class="chip tag" data-tag="[Pre-Chorus]">Pre-Chorus</button>
           <button type="button" class="chip tag" data-tag="[Chorus]">Chorus</button>
           <button type="button" class="chip tag" data-tag="[Bridge]">Bridge</button>
+          <button type="button" class="chip tag" data-tag="[Interlude]">Interlude</button>
           <button type="button" class="chip tag" data-tag="[Outro]">Outro</button>
         </div>
         <textarea id="lyrics" rows="12" maxlength="16000" placeholder="[Verse]&#10;İlk dize&#10;İkinci dize&#10;&#10;[Chorus]&#10;Nakarat…"></textarea>
-        <div class="hint muted small">İpucu: Bölüm sırası ve hece sayısı orijinal melodiye ne kadar yakınsa sonuç o kadar iyi olur.</div>
-        <button type="button" id="source-text-save" class="btn ghost small hidden">Stil ve sözü besteye kaydet</button>
+        <div class="hint muted small">Sözleri kayıttaki sırayla yaz. Mırıldandığın ya da çalınacak ara melodileri sözsüz, boş bir etiketle yaz (<b>[Intro]</b>, <b>[Interlude]</b>, <b>[Outro]</b>): oraları insan sesi değil enstrüman çalar.</div>
 
-        <label class="field-label" for="cfg-scale">5 · Üretim</label>
-        <div class="row gen-row">
-          <label>Tür
-            <select id="gen-kind" title="Şarkı: sözler söylenir. Enstrümantal: söz gitmez, sözün söyleneceği melodiyi enstrüman çalar (eser tasarımıyla)"><option value="song">Şarkı (vokalli)</option><option value="instrumental">Enstrümantal (melodiyi enstrüman çalar)</option></select>
-          </label>
-          <label>Stile bağlılık
-            <select id="cfg-scale" title="YuE2 stil metnine ve söze ne kadar sıkı uysun (cfg_scale)"><option value="">Normal</option><option value="1.2">Güçlü (1.2)</option><option value="1.5">Çok güçlü (1.5)</option></select>
-          </label>
-          <label>Varyasyon
-            <select id="variants" title="Aynı istekten kaç düzenleme yapılsın; her biri ayrı seed ile, ayrı GPU süresi"><option value="1">1 düzenleme</option><option value="2">2 düzenleme (farklı seed)</option><option value="3">3 düzenleme (farklı seed)</option><option value="4">4 düzenleme (farklı seed)</option></select>
-          </label>
-          <label>Seed <input id="seed" type="number" min="0" max="2147483647" placeholder="rastgele"></label>
-        </div>
-        <div class="hint muted small">Enstrümantal: söz gönderilmez; sözün söyleneceği yerlerde melodiyi enstrüman çalar, akorlar ve bölümler aynı kalır (deneysel, eser tasarımı gerekir; vokal ayırma yapılmaz). Stile bağlılık: YuE2 stil metnine ve söze ne kadar sıkı uysun; Güçlü ve Çok güçlü üretimi yavaşlatır. Seed aynı kalırsa aynı ayarlar aynı sonucu verir; bir ayarın etkisini duymak için seed'i sabitle. Her düzenlemenin seed'i kartında yazar; tıklayınca buraya gelir.</div>
-
-        <details class="advanced">
-          <summary>Gelişmiş</summary>
-          <label class="check"><input id="auto-stems" type="checkbox" checked> Altyapı ve vokalı da ayır <span class="muted small">(düzenleme başına ~3 dk ek GPU)</span></label>
-          <label class="check" title="Whisper ayrılmış vokali dinler; duyduğu metin gönderilen sözlere ne kadar yakınsa puan o kadar yüksek. Birden çok düzenlemede en net söyleneni işaretler."><input id="lyric-check" type="checkbox"> Söz netliğini ölç <span class="muted small">(vokal ayırmayla birlikte, düzenleme başına ~1 dk ek GPU; birden çok düzenlemede sözleri en net söyleneni işaretler)</span></label>
-        </details>
-
-        <label class="check"><input id="stop-gpu" type="checkbox" checked> Düzenleme sonunda GPU'yu durdur <span class="muted small">(vokal ayrımı ve sıradaki işler bitince hemen kapanır, boşta beklemez)</span></label>
+        <label class="field-label" for="variants">4 · Kaç düzenleme?</label>
+        <select id="variants" title="Aynı istekten kaç düzenleme yapılsın; her biri ayrı seed ile, ayrı GPU süresi"><option value="1">1 düzenleme</option><option value="2">2 düzenleme (farklı seed)</option><option value="3">3 düzenleme (farklı seed)</option><option value="4">4 düzenleme (farklı seed)</option></select>
 
         <button id="create" class="btn primary wide" disabled><i data-icon="mic"></i> Düzenleme yap</button>
         <p id="create-note" class="muted small center"></p>
         <p id="create-error" class="error center"></p>
+
+        <details id="create-advanced" class="advanced">
+          <summary>Ayarlar</summary>
+          <label class="field-label" for="title">Başlık</label>
+          <input id="title" type="text" maxlength="120" placeholder="Boş kalırsa kaydın adı kullanılır">
+          <div class="row gen-row">
+            <label>Tür
+              <select id="gen-kind" title="Şarkı: sözler söylenir. Enstrümantal: söz gitmez, sözün söyleneceği melodiyi enstrüman çalar (eser tasarımıyla)"><option value="song">Şarkı (vokalli)</option><option value="instrumental">Enstrümantal (melodiyi enstrüman çalar)</option></select>
+            </label>
+            <label>Stile bağlılık
+              <select id="cfg-scale" title="YuE2 stil metnine ve söze ne kadar sıkı uysun (cfg_scale)"><option value="">Normal</option><option value="1.2">Güçlü (1.2)</option><option value="1.5">Çok güçlü (1.5)</option></select>
+            </label>
+            <label>Seed <input id="seed" type="number" min="0" max="2147483647" placeholder="rastgele"></label>
+          </div>
+          <div class="hint muted small">Enstrümantal: söz gönderilmez, melodiyi enstrüman çalar (eser tasarımı gerekir). Stile bağlılık arttıkça üretim yavaşlar. Aynı seed aynı ayarlarla aynı sonucu verir; her düzenlemenin seed'i kartında yazar, tıklayınca buraya gelir.</div>
+          <label class="check"><input id="auto-stems" type="checkbox" checked> Altyapı ve vokali de ayır <span class="muted small">(düzenleme başına ~3 dk ek GPU)</span></label>
+          <label class="check" title="Whisper ayrılmış vokali dinler; duyduğu metin gönderilen sözlere ne kadar yakınsa puan o kadar yüksek. Birden çok düzenlemede en net söyleneni işaretler."><input id="lyric-check" type="checkbox"> Söz netliğini ölç <span class="muted small">(~1 dk ek GPU)</span></label>
+          <label class="check"><input id="stop-gpu" type="checkbox" checked> Bitince GPU'yu durdur</label>
+          <label class="check credit-check"><input id="credit-create" type="checkbox" checked> Söz &amp; Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır</label>
+        </details>
       </section>
 
       <section class="panel library">
@@ -151,20 +145,18 @@
         </div>
 
         <div id="subtabs" class="subtabs hidden" role="tablist">
-          <button type="button" class="subtab" role="tab" data-tab="sources">Yüklenen Besteler <span id="sources-count" class="tab-count"></span></button>
+          <button type="button" class="subtab" role="tab" data-tab="sources">Kayıtlar <span id="sources-count" class="tab-count"></span></button>
           <button type="button" class="subtab" role="tab" data-tab="jobs">Düzenlemeler <span id="jobs-count" class="tab-count"></span></button>
         </div>
 
         <div id="sources-block" class="block hidden">
           <div class="block-head">
-            <button type="button" id="source-upload" class="btn ghost small"><i data-icon="upload"></i> Beste yükle</button>
+            <button type="button" id="source-upload" class="btn ghost small"><i data-icon="upload"></i> Kayıt yükle</button>
             <input id="source-file" type="file" multiple hidden accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff">
-            <span class="muted small">Birden fazla dosya seçebilirsin · en fazla 40 MB</span>
-            <label class="check credit-check"><input id="credit-upload" type="checkbox" checked> Söz &amp; Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır</label>
           </div>
           <div id="upload-list" class="upload-list"></div>
           <div id="sources" class="sources"></div>
-          <p id="sources-empty" class="muted small hidden">Bu şarkıya henüz beste yüklenmedi. Yukarıdaki düğmeyle veya soldaki alana bir kayıt bırak.</p>
+          <p id="sources-empty" class="muted small hidden">Bu şarkıya henüz kayıt yüklenmedi. Soldaki alana ya da yukarıdaki düğmeye bir ses kaydı bırak.</p>
         </div>
 
         <div id="jobs-block" class="block">
@@ -199,26 +191,33 @@
       <div class="credit source-credit hidden"></div>
       <audio controls preload="none"></audio>
       <div class="note source-note hidden"></div>
-      <div class="source-score small hidden"></div>
-      <div class="progress indeterminate source-progress hidden"><div></div></div>
-      <div class="designs"></div>
       <div class="source-actions">
-        <button type="button" class="btn ghost small use" title="Eser tasarımı kullanmadan, doğrudan bu ses kaydından düzenleme: YuE2 melodiyi kayıttan kendisi çıkarır"><i data-icon="headphones"></i> Ses kaydından düzenle</button>
-        <button type="button" class="btn ghost small score-act hidden"></button>
-        <button type="button" class="btn ghost small retranscribe hidden" title="Melodiyi yeniden notaya çevir; önceki çıkarmalar sürüm olarak kalır"><i data-icon="refresh-cw"></i> Yeniden çıkar</button>
-        <button type="button" class="btn ghost small edit-text">Stil, söz, not</button>
-        <button type="button" class="btn ghost small danger remove">Sil</button>
+        <button type="button" class="btn small primary use" title="Bu kayıtla düzenle: melodi kayıttan alınır, sözler otomatik yerleşir"><i data-icon="headphones"></i> Bununla düzenle</button>
+        <span class="source-busy muted small hidden"></span>
+        <span class="daw-spacer"></span>
+        <button type="button" class="icon-btn danger remove" title="Kaydı sil"><i data-icon="trash-2"></i></button>
       </div>
-      <div class="src-editor">
-        <textarea class="src-style" rows="2" maxlength="2000" placeholder="Stil: Acoustic Guitar, Strings, …"></textarea>
-        <textarea class="src-lyrics" rows="7" maxlength="16000" placeholder="[Verse]&#10;Şarkı sözleri…"></textarea>
-        <textarea class="src-note" rows="2" maxlength="2000" placeholder="Not (bestenin altında görünür)"></textarea>
-        <label class="check"><input class="src-credit" type="checkbox"> Söz &amp; Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır</label>
-        <div class="src-editor-actions">
-          <button type="button" class="btn primary small src-save">Kaydet</button>
-          <span class="src-note muted small"></span>
+      <details class="advanced source-advanced">
+        <summary>Gelişmiş</summary>
+        <div class="source-score small hidden"></div>
+        <div class="progress indeterminate source-progress hidden"><div></div></div>
+        <div class="designs"></div>
+        <div class="source-actions">
+          <button type="button" class="btn ghost small score-act hidden"></button>
+          <button type="button" class="btn ghost small retranscribe hidden" title="Melodiyi yeniden notaya çevir; önceki çıkarmalar sürüm olarak kalır"><i data-icon="refresh-cw"></i> Yeniden çıkar</button>
+          <button type="button" class="btn ghost small edit-text">Kayıtlı stil, söz, not</button>
         </div>
-      </div>
+        <div class="src-editor">
+          <textarea class="src-style" rows="2" maxlength="2000" placeholder="Stil: Acoustic Guitar, Strings, …"></textarea>
+          <textarea class="src-lyrics" rows="7" maxlength="16000" placeholder="[Verse]&#10;Şarkı sözleri…"></textarea>
+          <textarea class="src-note" rows="2" maxlength="2000" placeholder="Not (kaydın altında görünür)"></textarea>
+          <label class="check"><input class="src-credit" type="checkbox"> Söz &amp; Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır</label>
+          <div class="src-editor-actions">
+            <button type="button" class="btn primary small src-save">Kaydet</button>
+            <span class="src-msg muted small"></span>
+          </div>
+        </div>
+      </details>
     </div>
   </template>
 

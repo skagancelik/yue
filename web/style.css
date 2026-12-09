@@ -169,7 +169,6 @@ audio { width: 100%; max-width: 100%; min-width: 0; height: 36px; }
 .src-lyrics { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .src-editor-actions { display: flex; align-items: center; gap: 10px; }
 .source.editing .edit-text { border-color: var(--accent); }
-#source-text-save { margin-top: 10px; }
 h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; align-items: start; }
 .source { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius); background: var(--panel-2);
@@ -544,3 +543,16 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 #view-title i[data-icon] { color: var(--accent); }
 .daw-section i[data-icon], .daw-lyric-section i[data-icon] { vertical-align: -0.2em; opacity: .85; }
 .yp-structure i[data-icon] { vertical-align: -0.2em; }
+
+/* Simplified recording card: one main action, the hand tools folded under Gelişmiş. */
+.source-actions { align-items: center; }
+.source-actions .daw-spacer { flex: 1; }
+.source-advanced { margin-top: 0; }
+.source-advanced[open] > summary { margin-bottom: 8px; }
+.source-advanced .src-editor { margin-top: 8px; }
+.source-busy { color: var(--muted); }
+#create-advanced > * + * { margin-top: 8px; }
+#create-advanced > summary + * { margin-top: 10px; }
+.design-menu { min-width: 260px; }
+.design-menu .menu-item { white-space: nowrap; }
+#variants { width: 100%; }
