@@ -1715,7 +1715,11 @@ function renderGpu() {
     } else if (worker.state === "error") { cls = "bad"; text = "Worker hatası"; }
     else { cls = "warm"; text = worker.message || "Hazırlanıyor"; }
   } else { text = state; }
-  if (worker.state === "no_capacity") { cls = "bad"; text = "GPU kapasitesi yok, tekrar deneniyor"; }
+  if (worker.state === "no_capacity") {
+    cls = "bad";
+    const waited = worker.no_capacity_since ? Math.floor(Math.max(0, gpu.now - worker.no_capacity_since) / 60) : 0;
+    text = `GPU kapasitesi yok · ${waited ? `${waited} dk'dır ` : ""}dakikada bir deneniyor`;
+  }
   if (worker.state === "error" && state !== "running") { cls = "bad"; text = "Sunucu hata verdi · yeni işte tekrar denenir"; }
   pill.className = `pill ${cls}`;
   $("gpu-text").textContent = text;

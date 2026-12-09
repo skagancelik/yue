@@ -19,7 +19,7 @@ Tarayıcı ──► CloudFront ──► S3 (web/)                         [her
                   BS-RoFormer: şarkı → altyapı + vokal (YuE2 durdurulur, GPU'yu tek başına kullanır)
                   "Üretim sonunda GPU'yu durdur" seçiliyse iş bitince ~30 sn'de,
                   değilse 10 dk iş yoksa kendini kapatır
-yue-janitor (5 dk'da bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa başlatır
+yue-janitor (dakikada bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa başlatır
 ```
 
 ## Nasıl çalışır (cover)
@@ -38,8 +38,8 @@ yue-janitor (5 dk'da bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa ba
 | Aynı, "GPU'yu durdur" kapalı (+10 dk boşta bekleme) | ≈ $0.33 |
 | Aynı oturumda sonraki şarkı (üretim + vokal ayrımı + YuE2'yi yeniden yükleme) | ≈ $0.15 |
 
-Kapasite yoksa sırasıyla `g5.xlarge` → `g6.2xlarge` → `g5.2xlarge` → `g6e.xlarge` denenir. Açılışta önce en son
-çalışan tip denenir; Frankfurt'ta `g6.2xlarge` / `g6e.xlarge` kapasitesi sık sık olmuyor. Bütçe alarmı: $30/ay (`yue-monthly`).
+Kapasite yoksa sırasıyla `g5.xlarge` → `g6.2xlarge` → `g5.2xlarge` → `g6e.xlarge` denenir (iş gönderilince hemen,
+sonra janitor ile dakikada bir; kutu tek AZ'de, `eu-central-1b`). Açılışta önce en son çalışan tip denenir; Frankfurt'ta `g6.2xlarge` / `g6e.xlarge` kapasitesi sık sık olmuyor. Bütçe alarmı: $30/ay (`yue-monthly`).
 
 ## Repo
 | Yol | İçerik |
