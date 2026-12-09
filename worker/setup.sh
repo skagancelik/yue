@@ -78,6 +78,12 @@ if ! bash $(dirname "$0")/setup-separator.sh; then
   echo "::warn:: Vokal ayırıcı kurulamadı; cover üretimi etkilenmez"
 fi
 
+# 5. Voice model (GAME) for melody extraction from singing. Optional: without it, "Notayı çıkar"
+#    uses SheetSage2 alone.
+if ! bash $(dirname "$0")/setup-voice.sh; then
+  echo "::warn:: Ses modeli kurulamadı; nota çıkarma yalnız SheetSage2 ile yapılır"
+fi
+
 mkdir -p $YUE/data $YUE/work
 if [ ! -f $YUE/secret.env ]; then
   echo "YUE2_API_KEY=$(openssl rand -hex 32)" > $YUE/secret.env
