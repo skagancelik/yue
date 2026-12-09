@@ -21,3 +21,7 @@ jobs:
           for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
       - name: Web tests
         run: node tests/web.test.js
+      - name: Worker tests
+        run: |
+          bash -n worker/setup-asr.sh
+          python3 tests/lyric_check_test.py

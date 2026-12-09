@@ -77,8 +77,12 @@ fi
 if ! bash $(dirname "$0")/setup-separator.sh; then
   echo "::warn:: Vokal ayırıcı kurulamadı; cover üretimi etkilenmez"
 fi
+# 5. Lyric check (Whisper on the separated vocals). Optional too: a failure only disables it.
+if ! bash $(dirname "$0")/setup-asr.sh; then
+  echo "::warn:: Söz netliği ölçümü kurulamadı; cover üretimi etkilenmez"
+fi
 
-# 5. Voice model (GAME) for melody extraction from singing. Optional: without it, "Notayı çıkar"
+# 6. Voice model (GAME) for melody extraction from singing. Optional: without it, "Notayı çıkar"
 #    uses SheetSage2 alone.
 if ! bash $(dirname "$0")/setup-voice.sh; then
   echo "::warn:: Ses modeli kurulamadı; nota çıkarma yalnız SheetSage2 ile yapılır"

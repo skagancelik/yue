@@ -13,10 +13,12 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `worker/voice_notes.py` + `voice-score.js` + `setup-voice.sh` | Ses modeli GAME (openvpi, ONNX, CPU): söylenen/mırıldanan notalar; SheetSage2'nin ızgarasına oturtulup en yeni çıkarma olur |
 | `infra/` | Terraform (eu-central-1) |
 | `tests/web.test.js` | Tarayıcısız web mantığı testleri |
+| `worker/lyric_check.py` | Söz netliği: ayrılmış vokali Whisper'la dinler, sözlere harf harf yakınlığını puanlar (`setup-asr.sh` ayrı venv) |
 
 ## Doğrulama
 ```bash
 node tests/web.test.js
+python3 tests/lyric_check_test.py && bash -n worker/setup-asr.sh
 python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py worker/voice_notes.py
 bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh
 for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
