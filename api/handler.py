@@ -2,7 +2,7 @@
 
 The GPU instance is normally stopped. Submitting a job starts it; the worker
 agent on the instance stops it after YUE_IDLE_MINUTES without work, and the
-janitor (every 5 min) is the safety net for both directions.
+janitor (every minute) is the safety net for both directions.
 """
 import base64
 from decimal import Decimal
@@ -46,6 +46,10 @@ MAX_UPLOAD = 40 * 1024 * 1024
 AUDIO_EXT = {"mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "webm", "aiff", "aif"}
 # A running job that has not been touched for this long is considered lost.
 STALE_RUNNING_SECONDS = 30 * 60
+# start_instances refusals that mean "try another type / try later", not a bug.
+CAPACITY_ERRORS = ("InsufficientInstanceCapacity", "Unsupported", "InstanceLimitExceeded", "VcpuLimitExceeded")
+# Seconds an API request may spend walking GPU types before it answers.
+QUICK_START_BUDGET = 12
 # Agent heartbeat older than this means the agent is dead.
 STALE_HEARTBEAT_SECONDS = 15 * 60
 
@@ -125,8 +129,10 @@ def ensure_gpu(quick=False):
     """Start the GPU if it is stopped. Falls back to other instance types when
     AWS has no capacity for the current one. Returns the resulting state.
 
-    quick=True (API requests) only tries the current type so the request stays
-    well under CloudFront's 30 s origin timeout; the janitor walks the fallbacks."""
+    Every call walks all the types (a failed start answers in about a second).
+    quick=True (API requests) stops early once QUICK_START_BUDGET seconds are
+    spent, so the request stays well under CloudFront's 30 s origin timeout;
+    the janitor (every minute) keeps retrying while jobs wait."""
     gpu = describe_gpu()
     if gpu["state"] in ("running", "pending"):
         return gpu["state"]
@@ -134,10 +140,12 @@ def ensure_gpu(quick=False):
         # stopping / shutting-down: the janitor starts it on its next tick.
         return gpu["state"]
     candidates = [gpu["type"]] + [t for t in dict.fromkeys([PRIMARY_TYPE] + FALLBACK_TYPES) if t != gpu["type"]]
-    if quick:
-        candidates = candidates[:1]
-    last_error = None
-    for index, instance_type in enumerate(candidates):
+    started = time.monotonic()
+    tried, last_error = [], None
+    for instance_type in candidates:
+        if quick and tried and time.monotonic() - started > QUICK_START_BUDGET:
+            break
+        tried.append(instance_type)
         try:
             if instance_type != gpu["type"]:
                 ec2.modify_instance_attribute(InstanceId=INSTANCE_ID, InstanceType={"Value": instance_type})
@@ -149,13 +157,16 @@ def ensure_gpu(quick=False):
         except ClientError as error:
             code = error.response["Error"]["Code"]
             last_error = code
-            if code not in ("InsufficientInstanceCapacity", "Unsupported", "InstanceLimitExceeded",
-                            "VcpuLimitExceeded"):
+            if code not in CAPACITY_ERRORS:
                 raise
             print(f"start failed on {instance_type}: {code}")
-    message = f"AWS'de şu an GPU kapasitesi yok ({last_error}); " + (
-        "diğer GPU tipleri birkaç dakika içinde denenecek" if quick else "5 dakikada bir tekrar denenecek")
-    set_worker(state="no_capacity", message=message)
+    worker = get_worker()
+    t = now()
+    since = int(worker.get("no_capacity_since") or 0) if worker.get("state") == "no_capacity" else 0
+    message = (f"AWS'de şu an GPU kapasitesi yok ({', '.join(tried)} denendi, {last_error}); "
+               "her dakika tekrar deneniyor, kapasite açılınca işler kendiliğinden başlar")
+    set_worker(state="no_capacity", message=message, tried_types=tried, last_capacity_try_at=t,
+               no_capacity_since=since or t)
     return "no_capacity"
 
 
@@ -1058,7 +1069,8 @@ def status():
     return {
         "gpu": gpu,
         "worker": {k: worker.get(k) for k in ("state", "message", "heartbeat_at", "last_activity_at",
-                                              "boot_seconds", "load_seconds", "instance_type", "requested_type")},
+                                              "boot_seconds", "load_seconds", "instance_type", "requested_type",
+                                              "no_capacity_since", "last_capacity_try_at")},
         "queued": len(queue),
         "idle_minutes": IDLE_MINUTES,
         "now": now(),

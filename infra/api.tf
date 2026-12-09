@@ -97,7 +97,7 @@ resource "aws_lambda_function" "janitor" {
   handler          = "handler.janitor"
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
-  timeout          = 180 # walks several GPU types when capacity is short
+  timeout          = 55 # walks several GPU types when capacity is short; stays under the 1-minute tick
   memory_size      = 128
   environment { variables = local.api_env }
   depends_on = [aws_cloudwatch_log_group.janitor]
@@ -105,7 +105,7 @@ resource "aws_lambda_function" "janitor" {
 
 resource "aws_cloudwatch_event_rule" "janitor" {
   name                = "yue-janitor"
-  schedule_expression = "rate(5 minutes)"
+  schedule_expression = "rate(1 minute)" # retries GPU capacity quickly; ~43k cheap runs a month
 }
 
 resource "aws_cloudwatch_event_target" "janitor" {
