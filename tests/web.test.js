@@ -132,7 +132,9 @@ test("compile groups the lyrics by where they are sung: line breaks and untagged
   assert.strictEqual(sylls.length, 14);
   const map = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, null, 18, 19];
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
-  assert.strictEqual(out.lyrics, "[Verse]\ngel gör be-ni aşkın ne yaptı bil\nmezsin\n\n[Chorus]\nsev dim");
+  // One line per sung phrase (a rest of an eighth or more ends one), not as the lines were typed;
+  // "be-ni" written to place syllables goes as the word "beni".
+  assert.strictEqual(out.lyrics, "[Verse]\ngel gör beni aşkın ne\nyaptı bil mezsin\n\n[Chorus]\nsev dim");
   // A score without section names: the sung bars are a verse, the bars around them intro and outro.
   const bare = ABC.replace(/^% \w+\n/gm, "");
   const plain = Arrange.compile({ abc: bare, lyrics, map: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], tracks: [], style: "pop" });
@@ -210,7 +212,7 @@ test("tidy puts a phrase back on the beat and folds a lone 2/4 bar away, keeping
 
 test("instrumentalVersion sends no words: the vocal melody goes to the instrument over the same chords", () => {
   const abc = "X:1\nL:1/8\nM:4/4\nQ:1/4=100\nK:C\n% verse\nV: Vocal\n\"C\"c2d2e2f2|\"G\"g4z4|\nV: Ins\nz4c'4|e4g4|\n";
-  const compiled = Arrange.compile({ abc, lyrics: "[Verse]\nbir iki üç dört beş", style: "Turkish, warm male vocal, soft piano, 100 BPM" });
+  const compiled = Arrange.compile({ abc, lyrics: "[Verse]\nbir iki üç dört beş", style: "Turkish, warm male vocal, soft piano, 100 BPM", options: { fit: false } });
   const out = Arrange.instrumentalVersion(compiled);
   const model = ScoreModel.parse(out.abc);
   assert.strictEqual(ScoreModel.voiceLine(model, "vocal").notes.length, 0);
@@ -300,6 +302,48 @@ test("compile hands the hum after the last syllable to the instrument note by no
   const sung = ScoreModel.sections(model).filter((r) => r.sung).map((r) => r.label);
   assert.deepStrictEqual(sung, ["verse", "chorus"]);
   assert.ok(out.report.some((r) => /söylenen notaların yanındaki/.test(r.text)));
+});
+
+test("fitLine: a repeated pitch starts a syllable, a passing note carries one, two share a long note", () => {
+  // L:1/32: e8 e8 d4 c4 | B16 A16 — six notes.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\ne8e8d4c4z8|B16A16|\nV: Ins\nZ2|\n";
+  const tl = Timeline.build(abc);
+  const fit = (text) => {
+    const sylls = LyricsLayout.allSyllables(text);
+    return Align.fitLine(tl, sylls, sylls.map((_, g) => g), Align.phrases(tl).map((p) => p.notes));
+  };
+  // Five syllables on six notes: the short passing c (after d) carries "la", the repeated e does not.
+  assert.deepStrictEqual(fit("sak la dım kal bim").notes, [0, 1, 2, 4, 5]);
+  // Seven syllables: two share the long last note, not a short one.
+  assert.deepStrictEqual(fit("sak la dım kal bim de ki").notes, [0, 1, 2, 3, 4, 5, 5]);
+});
+
+test("autoAlign lets a breath fall between words, not inside one", () => {
+  // Two phrases of three notes; the line has six syllables in words of 2 + 1 + 3.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8z8|e8d8c8z8|\nV: Ins\nZ2|\n";
+  const tl = Timeline.build(abc);
+  const map = Align.autoAlign(tl, "[Verse]\nbana dön gönlüme");
+  // "ba-na dön" on the first phrase, "gön-lü-me" on the second.
+  assert.deepStrictEqual(map, [0, 1, 2, 3, 4, 5]);
+});
+
+test("compile writes one syllable per note: a shared note split, a hum the instrument cannot take silenced, lines per phrase", () => {
+  // Verse: one line of 5 syllables on 4 notes (the long last one shared), then a hum over a busy Ins.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8g8|z8c8d8e8|z8f8e8d8|g8a8b8c'8|\nV: Ins\nZ3|C8D8E8F8|\n";
+  // Typed in two lines; sung in three phrases, "re" and "sin" on one note.
+  const lyrics = "[Verse]\nGel gö re\nsin bak bak sev da lar";
+  const map = [0, 1, 3, 3, 4, 5, 6, 7, 8];
+  const out = Arrange.compile({ abc, lyrics, map, tracks: [], style: "pop" });
+  const model = ScoreModel.parse(out.abc);
+  // The shared g8 went to "re" and "sin": g4 g4.
+  assert.strictEqual(model.bars[0].vocal, "c8d8e8g4g4");
+  // One line per sung phrase, not as the lines were typed.
+  assert.strictEqual(out.lyrics, "[Verse]\nGel gö re sin\nbak bak sev\nda lar");
+  // "lar" is held over up to three notes within a bar; the hum after that, while Ins plays, is
+  // rests, not notes YuE2 would put words on.
+  assert.strictEqual(model.bars[3].vocal, "g8a8z16");
+  assert.ok(out.report.some((r) => /ikiye bölündü/.test(r.text)));
+  assert.ok(out.report.some((r) => /susturuldu/.test(r.text)));
 });
 
 test("editNote place: a new note inside a rest, at a pitch", () => {
@@ -474,9 +518,11 @@ test("a melisma set in the timeline: the syllable is sung over that many notes, 
   const melisma = [null, null, null, null, 4, null, null, null];
   const out = Arrange.compile({ abc: ABC, lyrics, map, melisma, tracks: [], style: "pop" });
   const model = ScoreModel.parse(out.abc);
-  assert.deepStrictEqual([model.bars[4].vocal, model.bars[4].ins], ["e8e8z16", "z16f8g8"]);
+  // The repeated e8 e8 of the melisma is one held e16 (the syllable is not sung again); the
+  // returned melisma counts the notes of the sent score.
+  assert.deepStrictEqual([model.bars[4].vocal, model.bars[4].ins], ["e16z16", "z16f8g8"]);
   assert.strictEqual(model.bars[5].vocal, "Z");
-  assert.deepStrictEqual(out.melisma, melisma);
+  assert.strictEqual(out.melisma[4], 3);
   // Zero: only its own note; a melisma never reaches the next syllable's note.
   const none = Arrange.sungNotes(map, LyricsLayout.allSyllables(lyrics), Timeline.build(ABC), [null, null, null, null, 0, 9, null, null]);
   assert.deepStrictEqual([...none].sort((a, b) => a - b), [5, 6, 7, 8, 9, 18, 19, 20, 21, 22, 23]);

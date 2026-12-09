@@ -211,6 +211,69 @@ const Arrange = (() => {
     return { model: { ...model, bars }, moved };
   }
 
+  // ---- one syllable, one note
+  // YuE2 decides on its own which note each syllable is sung on; it reads the score note by note
+  // and the lyrics syllable by syllable, so it follows the layout best when the two counts agree.
+  // What the timeline says in other ways is written into the notes:
+  // - vocal notes no syllable is sung on (a hum the instrument could not take) become rests, or
+  //   YuE2 puts the next words on them and every word after comes late;
+  // - two syllables on one note: the note is split, one note each (same pitch, on the grid);
+  // - a melisma note at the same pitch as the note before, or shorter than a sixteenth (a
+  //   transcription ornament), joins that note: the syllable is held, not sung again.
+  // Melismas over different pitches stay: the line breaks (one line per sung phrase) keep them
+  // inside their line. Returns { model, tl, at, melisma, silenced, split, joined }.
+  function oneNotePerSyllable(model, tl, map, sylls, melisma) {
+    const sung = sungNotes(map, sylls, tl, melisma);
+    const line = ScoreModel.voiceLine(model, "vocal").notes;
+    if (line.length !== tl.vocal.length || line.some((n, i) => n.u0 !== tl.vocal[i].u0)) return null;
+    const sixteenth = Math.max(1, tl.unit / 16);
+    const on = tl.vocal.map(() => []);
+    map.forEach((n, g) => { if (n != null && on[n]) on[n].push(g); });
+    const at = map.map(() => null);
+    const notes = [];
+    let silenced = 0, split = 0, joined = 0;
+    let owner = null;   // the syllable a note without one carries on
+    line.forEach((note, i) => {
+      const gs = on[i];
+      if (!gs.length && !sung.has(i)) { silenced++; owner = null; return; }
+      if (gs.length > 1 && note.dur >= gs.length) {
+        const grid = note.dur >= gs.length * sixteenth ? sixteenth : 1;
+        const piece = Math.max(grid, Math.floor(note.dur / gs.length / grid) * grid);
+        gs.forEach((g, k) => {
+          const u0 = note.u0 + piece * k;
+          const dur = k === gs.length - 1 ? note.dur - piece * k : piece;
+          notes.push({ u0, dur, midi: note.midi, g });
+          at[g] = u0;
+        });
+        split++;
+        owner = gs[gs.length - 1];
+        return;
+      }
+      if (gs.length) {
+        notes.push({ u0: note.u0, dur: note.dur, midi: note.midi, g: gs[0] });
+        for (const g of gs) at[g] = note.u0;
+        owner = gs[gs.length - 1];
+        return;
+      }
+      const prev = notes[notes.length - 1];
+      if (owner != null && prev && prev.u0 + prev.dur === note.u0 && (prev.midi === note.midi || note.dur < sixteenth)) {
+        prev.dur += note.dur;
+        joined++;
+        return;
+      }
+      notes.push({ u0: note.u0, dur: note.dur, midi: note.midi, g: null });
+    });
+    if (!silenced && !split && !joined) return { model, tl, at, melisma, silenced, split, joined };
+    const out = ScoreModel.writeLine(model, "vocal", notes.map(({ u0, dur, midi }) => ({ u0, dur, midi })));
+    // A melisma is now the notes after a syllable's own until the next syllable's.
+    const counts = map.map(() => null);
+    let last = null;
+    for (const n of notes) {
+      if (n.g != null) { last = n.g; counts[last] = 0; } else if (last != null) counts[last]++;
+    }
+    return { model: out, tl: Timeline.fromModel(out), at, melisma: counts, silenced, split, joined };
+  }
+
   // ---- sections: all from the timeline
   // What YuE2 is told is intro, verse, chorus … comes from the timeline alone: the score's bar
   // labels (the Bölüm lane) and the syllables on notes; the tags written in the lyrics are not
@@ -312,16 +375,52 @@ const Arrange = (() => {
   };
 
   // The lyrics YuE2 reads: the syllables of every sung section under its tag, in the score's
-  // order, with the words, punctuation and line breaks as written.
-  function songLyrics(lyrics, sylls, of, sections) {
+  // order, with the words and punctuation as written. A line is one sung phrase (the notes between
+  // two breaths, Align.phrases): YuE2 learned lyric lines that start where the singer starts again,
+  // so a line break written in the middle of a phrase, or two phrases on one written line, would
+  // tell it the wrong place. phraseOf: the phrase of every syllable (null = as written).
+  function songLyrics(lyrics, sylls, of, sections, phraseOf = null) {
     const parts = sections.map(() => null);
     sylls.forEach((syl, g) => {
       const k = of[g];
       if (parts[k] == null) { parts[k] = syl.text; return; }
       const gap = lyrics.slice(sylls[g - 1].to, syl.from);
-      parts[k] += (gap.includes("\n") ? "\n" : gap) + syl.text;
+      // A breath inside a word does not break it.
+      const breath = phraseOf ? phraseOf[g] !== phraseOf[g - 1] && !sylls[g - 1].joined : gap.includes("\n");
+      // "be-ni" written to place syllables is the word "beni".
+      const text = gap === "-" ? "" : gap.replace(/\[[^\]\n]*\]/g, " ").replace(/[-_*~|%\\]/g, " ").replace(/\s*\n\s*/g, " ").replace(/\s+/g, " ");
+      parts[k] += (breath ? text.trim() + "\n" : text) + syl.text;
     });
-    return sections.map((run, k) => (parts[k] == null ? null : `[${tagText(run.label)}]\n${parts[k].trim()}`)).filter(Boolean).join("\n\n");
+    return sections.map((run, k) => (parts[k] == null ? null : `[${tagText(run.label)}]\n${parts[k].split("\n").map((l) => l.trim()).join("\n").trim()}`)).filter(Boolean).join("\n\n");
+  }
+
+  // The phrase every syllable is sung in (one on no note: the one before it).
+  function syllablePhrases(tl, map) {
+    const of = new Map();
+    Align.phrases(tl).forEach((p, k) => p.notes.forEach((n) => of.set(n, k)));
+    let last = null;
+    return map.map((n) => (last = n != null && of.has(n) ? of.get(n) : last));
+  }
+
+  // How the sent lines fit their notes: { lines, even (as many sung notes as syllables), worst }.
+  function lineFit(tl, map, sylls, phraseOf, sung) {
+    const rows = new Map();
+    map.forEach((n, g) => {
+      const k = phraseOf[g];
+      if (k == null) return;
+      if (!rows.has(k)) rows.set(k, { syllables: 0, words: [] });
+      const row = rows.get(k);
+      row.syllables++;
+      row.words.push(sylls[g].text + (sylls[g].joined ? "" : " "));
+    });
+    const ps = Align.phrases(tl);
+    let even = 0, worst = null, most = 0;
+    for (const [k, row] of rows) {
+      const notes = ps[k] ? ps[k].notes.filter((n) => sung.has(n)).length : 0;
+      if (notes <= row.syllables) even++;
+      else if (notes - row.syllables > most) { most = notes - row.syllables; worst = row.words.join("").trim().split(" ").slice(0, 4).join(" "); }
+    }
+    return { lines: rows.size, even, worst, most };
   }
 
   // The sections compile will send, for the timeline to show: { sections: [{ label, from, to,
@@ -343,7 +442,7 @@ const Arrange = (() => {
   // language put at the head of the style (options.language, on by default: Turkish lyrics and a
   // style naming no language), else null.
   function compile({ abc, lyrics, map, melisma = null, tracks = [], style = "", chords = true, options = {} }) {
-    const opts = { instrumentalize: true, sections: true, bpm: true, language: true, ...options };
+    const opts = { instrumentalize: true, fit: true, phraseLines: true, sections: true, bpm: true, language: true, ...options };
     const report = [];
     let model = ScoreModel.parse(abc);
     const had = ScoreModel.chordLine(model).length;
@@ -388,6 +487,18 @@ const Arrange = (() => {
         map = Timeline.mapFromOnsets(tl, at);
       }
     }
+    if (opts.fit && sylls.length) {
+      const fitted = oneNotePerSyllable(model, tl, map, sylls, melisma);
+      if (fitted && (fitted.silenced || fitted.split || fitted.joined)) {
+        model = fitted.model;
+        tl = fitted.tl;
+        map = Timeline.mapFromOnsets(tl, fitted.at);
+        melisma = fitted.melisma;
+        if (fitted.silenced) report.push({ kind: "ok", text: `Hecesi olmayan ${fitted.silenced} vokal notası susturuldu: YuE2 sonraki sözleri onlara kaydırmasın diye (enstrüman o anda başka bir şey çalıyordu).` });
+        if (fitted.split) report.push({ kind: "ok", text: `İki hecenin paylaştığı ${fitted.split} nota ikiye bölündü: her hece kendi notasında söylensin.` });
+        if (fitted.joined) report.push({ kind: "ok", text: `Hecesini uzatan ${fitted.joined} kısa ya da aynı perdeden nota bir önceki notaya bağlandı (hece yeniden söylenmesin).` });
+      }
+    }
     const sungNow = sungNotes(map, sylls, tl, melisma);
     const still = tl.vocal.filter((n) => !sungNow.has(n.number));
     if (sylls.length && still.length) {
@@ -399,7 +510,15 @@ const Arrange = (() => {
     if (opts.sections && sylls.length) {
       const sections = songSections(tl, model, sungNotes(map, sylls, tl, melisma));
       model = withSections(model, sections);
-      outLyrics = songLyrics(lyrics, sylls, syllableSections(sylls, map, tl, sections), sections);
+      const phraseOf = opts.phraseLines ? syllablePhrases(tl, map) : null;
+      outLyrics = songLyrics(lyrics, sylls, syllableSections(sylls, map, tl, sections), sections, phraseOf);
+      if (phraseOf) {
+        const fit = lineFit(tl, map, sylls, phraseOf, sungNotes(map, sylls, tl, melisma));
+        // A held line end is normal; three notes or more over one line's syllables leave YuE2 to guess.
+        report.push({ kind: fit.most >= 3 ? "warn" : "ok", text: fit.even === fit.lines
+          ? `Söz ${fit.lines} satır olarak gidiyor, her satır bir melodi cümlesi ve her hece kendi notasında.`
+          : `Söz ${fit.lines} satır olarak gidiyor (her satır bir melodi cümlesi); ${fit.lines - fit.even} satırda bir hece birden çok notaya uzanıyor (melisma)${fit.most >= 3 ? `. En çok «${fit.worst}» satırında (${fit.most} nota fazla): YuE2 hangi heceyi uzatacağını orada kendisi seçer; o notalara hece koymak ya da birleştirmek daha kesin sonuç verir` : ""}.` });
+      }
     }
     const out = ScoreModel.serialize(model).text;
     tl = Timeline.build(out);

@@ -825,7 +825,8 @@ async function prepareDesign(design, style, lyrics = "", instrumental = instrume
     try { map = Timeline.mapFromOnsets(Timeline.build(abc), design.lyrics_layout.at); } catch (error) { map = null; }
     melisma = design.lyrics_layout.melisma || null;
   } else lyrics = lyrics || design.lyrics || "";
-  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free" });
+  // An instrumental plays the notes as written: no syllables to fit them to.
+  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false } : {} });
   return instrumental ? Arrange.instrumentalVersion(compiled) : compiled;
 }
 
