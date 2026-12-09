@@ -18,6 +18,6 @@ jobs:
         run: |
           python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py
           bash -n worker/setup.sh worker/boot.sh
-          for f in web/*.js; do node --check "$f"; done
+          for f in web/*.js worker/prepare.js; do node --check "$f"; done
       - name: Web tests
         run: node tests/web.test.js

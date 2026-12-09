@@ -50,7 +50,7 @@ function layoutMap(abc, lyrics, layout) {
 async function openDaw() {
   const job = score.job;
   const item = scoreSource();
-  const lyrics = score.layout.lyrics ?? job.lyrics ?? "";
+  const lyrics = score.layout.lyrics ?? job.lyrics_sent ?? job.lyrics ?? "";
   stopScore();
   daw.design = null;
   startDaw({ ctx: "job", job, item, origin: "bu düzenlemenin notası", abc: score.abc, lyrics, map: layoutMap(score.abc, lyrics, score.layout), tracks: [], title: job.title });
@@ -77,6 +77,17 @@ async function openDesignDaw(item, design, lyrics = design.lyrics || "") {
     const at = own && design.lyrics_layout && design.lyrics_layout.at;
     if (!(at && at.length === daw.map.length) && daw.map.length) { daw.layoutFresh = true; renderDawBar(); }
     if (!own) { daw.layoutDirty = true; renderDawBar(); }
+    // A design opened for the first time (no layout yet) whose transcription sits off the beat:
+    // YuE2 reads the notes as written, so they are put on the beat first (ScoreModel.tidy) and the
+    // syllables laid out on the tidied notes. Both steps can be undone.
+    const grid = ScoreModel.gridCheck(daw.model);
+    if (own && daw.layoutFresh && grid.notes && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges)) {
+      tidyDaw();
+      daw.sel.clear();
+      dawChange({ map: Align.autoAlign(daw.tl, daw.lyrics), lyrics: daw.lyrics });
+      const now = ScoreModel.gridCheck(daw.model);
+      dawMsg(`Transkripsiyon vuruştan kaymıştı (vuruş dışında başlayan ${grid.offGrid}/${grid.notes} vokal notası${grid.meterChanges ? `, ${grid.meterChanges} farklı ölçü` : ""}); notalar vuruşa hizalandı (şimdi ${now.offGrid}) ve heceler yeniden yerleştirildi. Dinleyip kontrol et; istemezsen "Geri al" ile iki adım geri dön. Kaydet ile eser tasarımına yazılır.`);
+    }
     if (!own) dawMsg("Formdaki söz (eser tasarımında kayıtlı olandan farklı) melodiye otomatik yerleştirildi; Kaydet ile söz de eser tasarımına kaydedilir.");
   } catch (error) { report(error); }
 }
