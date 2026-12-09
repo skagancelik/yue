@@ -178,37 +178,23 @@ const Arrange = (() => {
   }
 
   // What whole bars cannot take (a bar that also has sung notes, or a hum tied over a barline): the
-  // vocal notes without a syllable go to the instrument note by note, where it is silent. A tied
-  // note moves with all its parts or not at all.
+  // vocal notes without a syllable go to the instrument note by note, wherever the instrument is
+  // silent while they sound (it may play elsewhere in the bar). A hum sung where the instrument
+  // plays stays for oneNotePerSyllable to silence.
   function handOff(model, tl, sung, report) {
-    const voc = ScoreModel.voiceNotes(model, "vocal"), ins = ScoreModel.voiceNotes(model, "ins");
-    if (voc.some((bar) => bar.error) || ins.some((bar) => bar.error)) return { model, moved: 0 };
-    const silent = ins.map((bar) => bar.notes.every((n) => n.rest));
-    const take = voc.map(() => new Set());
-    let moved = 0;
-    for (const note of tl.vocal) {
-      if (sung.has(note.number)) continue;
-      const parts = [[note.bar, note.k]];
-      for (let b = note.bar, k = note.k; voc[b].notes[k].tieOut && b + 1 < voc.length; b++, k = 0) parts.push([b + 1, 0]);
-      if (!parts.every(([b]) => silent[b])) continue;
-      for (const [b, k] of parts) take[b].add(k);
-      moved++;
-    }
-    if (!moved) return { model, moved };
-    const merged = (list) => list.reduce((out, n) => {
-      const last = out[out.length - 1];
-      if (n.rest && last && last.rest) last.dur += n.dur; else out.push({ ...n });
-      return out;
-    }, []);
-    const bars = model.bars.map((bar, b) => {
-      if (!take[b].size) return bar;
-      const vocal = voc[b].notes.map((n, k) => (take[b].has(k) ? { rest: true, dur: n.dur } : n));
-      const played = voc[b].notes.map((n, k) => (take[b].has(k) ? n : { rest: true, dur: n.dur }));
-      return { ...bar, vocal: ScoreModel.writeBar(merged(vocal), voc[b].key, voc[b].units), ins: ScoreModel.writeBar(merged(played), ins[b].key, ins[b].units) };
+    let voc, ins;
+    try { voc = ScoreModel.voiceLine(model, "vocal").notes; ins = ScoreModel.voiceLine(model, "ins").notes; } catch (error) { return { model, moved: 0 }; }
+    if (voc.length !== tl.vocal.length) return { model, moved: 0 };
+    const free = (u0, u1) => !ins.some((n) => n.u0 < u1 && u0 < n.u0 + n.dur);
+    const keep = [], moved = [];
+    voc.forEach((note, i) => {
+      if (!sung.has(i) && free(note.u0, note.u0 + note.dur)) moved.push(note); else keep.push(note);
     });
-    const where = take.map((set, b) => (set.size ? b + 1 : 0)).filter(Boolean);
-    report.push({ kind: "ok", text: `Ölçü ${where.slice(0, 8).join(", ")}${where.length > 8 ? "…" : ""}: söylenen notaların yanındaki hecesiz ${moved} nota enstrümana verildi.` });
-    return { model: { ...model, bars }, moved };
+    if (!moved.length) return { model, moved: 0 };
+    model = ScoreModel.writeLine(ScoreModel.writeLine(model, "vocal", keep), "ins", [...ins, ...moved]);
+    const where = [...new Set(moved.map((n) => tl.vocal[voc.indexOf(n)].bar + 1))];
+    report.push({ kind: "ok", text: `Ölçü ${where.slice(0, 8).join(", ")}${where.length > 8 ? "…" : ""}: söylenen notaların yanındaki hecesiz ${moved.length} nota enstrümana verildi.` });
+    return { model, moved: moved.length };
   }
 
   // ---- one syllable, one note
@@ -272,6 +258,21 @@ const Arrange = (() => {
       if (n.g != null) { last = n.g; counts[last] = 0; } else if (last != null) counts[last]++;
     }
     return { model: out, tl: Timeline.fromModel(out), at, melisma: counts, silenced, split, joined };
+  }
+
+  // The names of the unsung sections that have a melody (Ins notes): "intro", "interludes" …
+  function playedParts(model) {
+    const ins = ScoreModel.voiceNotes(model, "ins");
+    const names = [];
+    for (const run of ScoreModel.sections(model)) {
+      if (run.sung || !run.label) continue;
+      let notes = false;
+      for (let b = run.from; b <= run.to; b++) if (ins[b] && ins[b].notes.some((n) => !n.rest)) notes = true;
+      if (notes) names.push(canon(run.label));
+    }
+    const counts = new Map();
+    for (const n of names) counts.set(n, (counts.get(n) || 0) + 1);
+    return [...counts].map(([n, c]) => (c > 1 ? PLURAL[n] || `${n}s` : n));
   }
 
   // ---- sections: all from the timeline
@@ -391,7 +392,11 @@ const Arrange = (() => {
       const text = gap === "-" ? "" : gap.replace(/\[[^\]\n]*\]/g, " ").replace(/[-_*~|%\\]/g, " ").replace(/\s*\n\s*/g, " ").replace(/\s+/g, " ");
       parts[k] += (breath ? text.trim() + "\n" : text) + syl.text;
     });
-    return sections.map((run, k) => (parts[k] == null ? null : `[${tagText(run.label)}]\n${parts[k].split("\n").map((l) => l.trim()).join("\n").trim()}`)).filter(Boolean).join("\n\n");
+    // A part nothing is sung in goes as its tag alone ([Intro], [Interlude] …), in its place: the
+    // lyrics then have the same sections in the same order as the score, and YuE2 is told there are
+    // no words there (otherwise it may sing the melody it finds there, humming).
+    return sections.map((run, k) => (parts[k] != null ? `[${tagText(run.label)}]\n${parts[k].split("\n").map((l) => l.trim()).join("\n").trim()}`
+      : run.sung ? null : `[${tagText(run.label)}]`)).filter(Boolean).join("\n\n");
   }
 
   // The phrase every syllable is sung in (one on no note: the one before it).
@@ -442,7 +447,7 @@ const Arrange = (() => {
   // language put at the head of the style (options.language, on by default: Turkish lyrics and a
   // style naming no language), else null.
   function compile({ abc, lyrics, map, melisma = null, tracks = [], style = "", chords = true, options = {} }) {
-    const opts = { instrumentalize: true, fit: true, phraseLines: true, sections: true, bpm: true, language: true, ...options };
+    const opts = { instrumentalize: true, fit: true, phraseLines: true, sections: true, bpm: true, language: true, instrumentalParts: true, ...options };
     const report = [];
     let model = ScoreModel.parse(abc);
     const had = ScoreModel.chordLine(model).length;
@@ -524,6 +529,16 @@ const Arrange = (() => {
     tl = Timeline.build(out);
     const structure = ScoreModel.sections(model).map((run) => ({ label: run.label, from: run.from, to: run.to, sung: run.sung }));
     let finalStyle = composeStyle(style, tracks, model, opts);
+    // The parts the instruments play, said in the style too, when the user's words do not already:
+    // with a melody but no words, YuE2 otherwise tends to give it to a voice.
+    const played = sylls.length ? playedParts(model) : [];
+    if (opts.instrumentalParts && played.length && !/instrumental|enstr[uü]mantal/i.test(finalStyle)) {
+      const list = played.length > 1 ? `${played.slice(0, -1).join(", ")} and ${played[played.length - 1]}` : played[0];
+      const phrase = `instrumental ${list} with the melody on a lead instrument`;
+      const tempo = finalStyle.match(/, (\d+ BPM)$/);
+      finalStyle = tempo ? `${finalStyle.slice(0, tempo.index)}, ${phrase}${tempo[0]}` : [finalStyle, phrase].filter(Boolean).join(", ");
+      report.push({ kind: "ok", text: `Stile eklendi: "${phrase}" (sözü olmayan bölümlerde melodiyi insan sesi değil enstrüman çalsın diye).` });
+    }
     const language = opts.language && !namesLanguage(finalStyle) ? lyricsLanguage(lyrics) : null;
     if (language) {
       finalStyle = [language, finalStyle].filter(Boolean).join(", ");

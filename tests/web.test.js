@@ -103,8 +103,12 @@ test("compile: unsung intro goes to Ins, sections follow the lyrics, style gets 
   assert.deepStrictEqual(runs.map((r) => [r.label, r.sung]), [["intro", false], ["verse", true], ["chorus", true], ["outro", false]]);
   assert.strictEqual(model.bars[0].vocal, "Z");
   assert.strictEqual(model.bars[0].ins, "c8d8e8z8", "the hummed intro is played");
-  assert.strictEqual(out.style, "Turkish pop, male vocal, energetic strings in the chorus, soft piano, 96 BPM");
-  assert.ok(out.lyrics.startsWith("[Verse]\n"));
+  // The hummed intro and the outro are played: the style says so, the lyrics tag them with no words.
+  assert.strictEqual(out.style, "Turkish pop, male vocal, energetic strings in the chorus, soft piano, instrumental intro and outro with the melody on a lead instrument, 96 BPM");
+  assert.ok(out.lyrics.startsWith("[Intro]\n\n[Verse]\n") && out.lyrics.endsWith("\n\n[Outro]"), out.lyrics);
+  // A style that already says instrumental parts gets nothing more.
+  const own = Arrange.compile({ abc: ABC, lyrics: LYRICS, map, style: "pop, instrumental intro on saz" });
+  assert.strictEqual(own.style, "Turkish, pop, instrumental intro on saz, 96 BPM");
   // The syllables stay on the same notes (by time) in the compiled score.
   const tl2 = Timeline.build(out.abc);
   const again = Timeline.mapFromOnsets(tl2, out.at);
@@ -122,7 +126,7 @@ test("compile takes the sections from the timeline: the score's names, not the l
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
   assert.deepStrictEqual(out.structure.map((r) => [r.label, r.from, r.to, r.sung]),
     [["intro", 0, 1, false], ["verse", 2, 5, true], ["chorus", 6, 7, true], ["outro", 8, 11, false]]);
-  assert.strictEqual(out.lyrics, "[Verse]\nsevdim seni deli gibi gel artık\n\n[Chorus]\ngel gör beni aşkın");
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\nsevdim seni deli gibi gel artık\n\n[Chorus]\ngel gör beni aşkın\n\n[Outro]");
 });
 
 test("compile groups the lyrics by where they are sung: line breaks and untagged lyrics, loose syllables", () => {
@@ -134,7 +138,7 @@ test("compile groups the lyrics by where they are sung: line breaks and untagged
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
   // One line per sung phrase (a rest of an eighth or more ends one), not as the lines were typed;
   // "be-ni" written to place syllables goes as the word "beni".
-  assert.strictEqual(out.lyrics, "[Verse]\ngel gör beni aşkın ne\nyaptı bil mezsin\n\n[Chorus]\nsev dim");
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\ngel gör beni aşkın ne\nyaptı bil mezsin\n\n[Chorus]\nsev dim\n\n[Outro]");
   // A score without section names: the sung bars are a verse, the bars around them intro and outro.
   const bare = ABC.replace(/^% \w+\n/gm, "");
   const plain = Arrange.compile({ abc: bare, lyrics, map: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], tracks: [], style: "pop" });
@@ -380,7 +384,7 @@ Z2|
   const model = ScoreModel.parse(out.abc);
   assert.deepStrictEqual([model.bars[3].vocal, model.bars[4].vocal], ["Z", "Z"]);
   assert.strictEqual(model.bars[4].ins, "g8f8e8z8");
-  assert.strictEqual(out.lyrics, "[Verse]\nGel gör beni aşkın\n\n[Chorus]\nSevdim seni deli");
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Chorus]\nSevdim seni deli");
   assert.strictEqual(out.cot, "melody");
   // Without the [Interlude] tag the same words still find their phrases here (the tags only help).
   assert.ok(Align.lyricLines(lyrics).lines[1].gap);
@@ -392,7 +396,7 @@ test("worker/prepare.js prints the request YuE2 gets from a recording's score an
   fs.writeFileSync(path.join(dir, "in.abc"), ABC);
   fs.writeFileSync(path.join(dir, "req.json"), JSON.stringify({ lyrics: LYRICS, style: "pop" }));
   const out = JSON.parse(execFileSync("node", [path.join(__dirname, "../worker/prepare.js"), path.join(dir, "in.abc"), path.join(dir, "req.json")], { encoding: "utf8" }));
-  assert.ok(/^\[Verse\]\nGel gör beni aşkın/.test(out.lyrics), out.lyrics);
+  assert.ok(/^\[Intro\]\n\n\[Verse\]\nGel gör beni aşkın/.test(out.lyrics), out.lyrics);
   assert.ok(out.abc.includes("% verse") && out.style.startsWith("Turkish, pop"));
   assert.ok(Array.isArray(out.report));
 });
