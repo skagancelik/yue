@@ -389,6 +389,10 @@ Z2|
   assert.strictEqual(out.cot, "melody");
   // Without the [Interlude] tag the same words still find their phrases here (the tags only help).
   assert.ok(Align.lyricLines(lyrics).lines[1].gap);
+  // [Instrumental] works the same: the part before is the intro, the one between an interlude.
+  const inst = Arrange.fromRecording({ abc, lyrics: "[Instrumental]\n\n[Verse 1]\nGel gör beni aşkın\n\n[Instrumental]\n\n[Chorus]\nSevdim seni deli", style: "pop" });
+  assert.strictEqual(inst.structure.map((r) => r.label).join(" "), "intro verse interlude chorus");
+  assert.strictEqual(inst.lyrics, "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Chorus]\nSevdim seni deli");
 });
 
 test("worker/prepare.js prints the request YuE2 gets from a recording's score and the lyrics", () => {

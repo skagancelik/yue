@@ -580,7 +580,9 @@ const Arrange = (() => {
       if (!prev.length || !next.length) return;
       const from = Math.max(...prev) + 1, to = Math.min(...next) - 1;
       const label = canon(line.played[line.played.length - 1]);
-      if (from <= to && label) model = ScoreModel.setSection(model, from, to, PLAYED.has(label) ? label : "interlude");
+      // [Instrumental], [Ara müzik] … between two sung parts is an interlude; a named solo or
+      // bridge keeps its name.
+      if (from <= to && label) model = ScoreModel.setSection(model, from, to, PLAYED.has(label) && label !== "instrumental" ? label : "interlude");
     });
     return { model, named };
   }
