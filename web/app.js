@@ -437,7 +437,10 @@ function scoreSummary(item) {
   if (item.transcribe_status === "failed" && !item.has_score) return { text: `Nota çıkarılamadı: ${item.transcribe_error || "bilinmeyen hata"}`, error: true };
   if (!item.has_score) return { text: "Melodi henüz notaya çıkarılmadı. Çıkarınca ilk eser tasarımı ondan oluşur; notayı, sözleri ve izleri orada hazırlarsın." };
   const versions = (item.transcripts || []).length;
-  return { text: `Melodi notaya çıkarıldı${versions > 1 ? ` (${versions} çıkarma)` : ""}` };
+  const last = (item.transcripts || [])[versions - 1];
+  const by = last ? ` (son çıkarma: ${ORIGIN_TEXT[last.origin] || last.origin})` : "";
+  const note = /^Hazır · /.test(item.transcribe_message || "") ? `. ${item.transcribe_message.slice(8)}` : "";
+  return { text: `Melodi notaya çıkarıldı${versions > 1 ? `, ${versions} çıkarma` : ""}${by}${note}` };
 }
 
 // What a design holds, in one line.
@@ -505,6 +508,9 @@ async function borrowChords(item, design, button) {
   } catch (error) { report(error); }
   finally { button.disabled = false; }
 }
+
+// Which model a melody extraction came from.
+const ORIGIN_TEXT = { voice: "ses modeli GAME", sheetsage: "SheetSage2", cover: "kapak üretimi" };
 
 function renderDesigns(box, item) {
   const list = sourceDesigns(item);
@@ -594,7 +600,7 @@ function renderDesigns(box, item) {
     name.maxLength = 80;
     name.oninput = () => { designForm.name = name.value; };
     const start = el("select", "small-select");
-    start.append(...versions.map((v, k) => new Option(`v${k + 1} melodi çıkarmasından · ${fmtStamp(v.at)}${v.active ? " (son kullanılan)" : ""}`, `transcript:${v.id}`)),
+    start.append(...versions.map((v, k) => new Option(`v${k + 1} melodi çıkarmasından (${ORIGIN_TEXT[v.origin] || v.origin}) · ${fmtStamp(v.at)}${v.active ? " (son kullanılan)" : ""}`, `transcript:${v.id}`)),
       ...list.map((d) => new Option(`«${d.name}» kopyası`, `copy:${d.id}`)));
     if (designForm.start === "transcript:") designForm.start = `transcript:${(versions.find((v) => v.active) || versions[versions.length - 1] || {}).id || ""}`;
     start.value = designForm.start;

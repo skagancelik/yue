@@ -9,15 +9,17 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `web/` | Statik arayüz, derleme yok. `app.js` form/işler, `daw.js` + `timeline.js` zaman çizelgesi editörü, `score-model.js` ABC modeli, `lyrics-layout.js` hece yerleşimi, `arrange.js` YuE2'ye gidenin derlenmesi, `align.js` |
 | `api/handler.py` | Tek Lambda: API + janitor (DynamoDB `yue-jobs`, S3, EC2 başlat/durdur) |
 | `worker/` | GPU kutusu: `agent.py` işleri Turbo'ya (`/v1/jobs`, `/v1/covers`) yollar; `setup.sh` sürücü/venv/model (idempotent); `turbo.env` YuE2-Turbo ayarları |
+| `web/midi.js` | MIDI oku/yaz, skoru MIDI'ye (editörde "MIDI indir"), MIDI'yi Vocal'a ("MIDI'den nota"), saniyedeki notaları vuruş ızgarasına (`toScore`: tempo/vuruş uydurma ya da SheetSage2 notasına hizalama) |
+| `worker/voice_notes.py` + `voice-score.js` + `setup-voice.sh` | Ses modeli GAME (openvpi, ONNX, CPU): söylenen/mırıldanan notalar; SheetSage2'nin ızgarasına oturtulup en yeni çıkarma olur |
 | `infra/` | Terraform (eu-central-1) |
 | `tests/web.test.js` | Tarayıcısız web mantığı testleri |
 
 ## Doğrulama
 ```bash
 node tests/web.test.js
-python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py
-bash -n worker/setup.sh worker/boot.sh
-for f in web/*.js worker/prepare.js; do node --check "$f"; done
+python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py worker/voice_notes.py
+bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh
+for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).
 Worker/GPU değişiklikleri yalnız gerçek açılışta doğrulanır: PR'da "GPU'da denenmedi" diye açıkça yaz.
@@ -35,6 +37,7 @@ Turbo commit'i (`TURBO_REF`) ve HF model revizyonları (`MODELS` + `turbo.env` `
 - Yeni eser tasarımı editörde ilk açıldığında transkripsiyon vuruştan kaymışsa notalar otomatik hizalanır (`tidy`) ve heceler hizalanmış notalara yerleşir (geri alınabilir).
 - **Editör esastır:** zaman çizelgesindeki notalar, notalara oturan heceler ve Bölüm şeridi tek doğrudur. Form metni, derlenmiş iş sözleri ya da sözlere yazılmış `[Verse]` etiketleri bunu ezemez; editörün gösterdiği, gönderilenle aynı olmalı ("farklı görünebilir" uyarısı yok). Hangi sözlerin kullanılacağı uyarılarda açıkça söylenir.
 - **Eser tasarımı:** bir kaydın (ses) yanında, YuE2'ye giden adlı tasarım (ABC + söz + hece yerleşimi + izler), kayıt başına birden çok. Stil formda kalır. Metin "ses kaydından" ile "eser tasarımı «ad»" ayrımını korur; editör kayıtları tasarıma gider.
+- **Melodi çıkarma iki model:** "Notayı çıkar" SheetSage2'yi (GPU: tempo, ölçü, akor, Ins) ve ses modeli GAME'i (CPU, şarkı sesi için: Vocal) yan yana koşar; GAME'in notaları SheetSage2 notasının ızgarasına hizalanır (`Midi.toScore` template modu) ve en yeni sürüm olarak kaydedilir, SheetSage2'ninki ondan önceki sürümdür. Biri çökerse öteki tek başına not verir. GAME ağırlıkları CC BY-NC-SA 4.0. Gerçek vokal kıyası (vocadito, COnP F1): GAME 0.75, Basic Pitch 0.48–0.62, pYIN 0.61, iki insan işaretçinin uyumu 0.86.
 - **Kötü sonuçta önce notaya bak:** SheetSage2 transkripsiyonları sık sık on altılık kaymış başlangıçlar ve tek tük farklı ölçülü (2/4) ölçüler üretir; YuE2 notayı yazıldığı gibi okur. Stil ya da akoru suçlamadan önce payload'daki ABC'de vuruş dışı başlangıçları ve ölçü değişimlerini kontrol et. Editördeki "Notaları hizala" (`ScoreModel.tidy` = `evenMeter` + `quantize`) bunu düzeltir.
 - Enstrümantal: sözler yalnız bölüm etiketleriyle gider, Vocal notaları Ins'e geçer, stil "Instrumental, no vocals …" der (YuE2'nin önerdiği yol).
 - Seed yalnız aynı ağırlık + aynı çalışma ortamında aynı sonucu verir.

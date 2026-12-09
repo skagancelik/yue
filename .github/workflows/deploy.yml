@@ -34,9 +34,9 @@ jobs:
 
       - name: Lint
         run: |
-          python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py
-          bash -n worker/setup.sh worker/boot.sh
-          for f in web/*.js; do node --check "$f"; done
+          python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py worker/voice_notes.py
+          bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh
+          for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 
       - name: Terraform apply
         working-directory: infra
