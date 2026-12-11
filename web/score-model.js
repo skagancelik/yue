@@ -875,6 +875,36 @@ const ScoreModel = (() => {
     return { model: out, overwritten };
   }
 
+  // Silence of both voices from unit `from` to `to` taken out: everything after it moves back by
+  // that much, the chords and section labels with it (a label lands on the bar nearest to where its
+  // music now starts). The song gets shorter by whole bars when it can. Returns { model, barMap }
+  // (old bar → new bar, for the tracks).
+  function removeSpan(model, from, to) {
+    const len = to - from;
+    if (!(len > 0)) throw new Error("Silinecek boşluk yok");
+    const lines = Object.fromEntries(VOICES.map((v) => [v, voiceLine(model, v).notes]));
+    if ([...lines.vocal, ...lines.ins].some((n) => n.u0 < to && from < n.u0 + n.dur)) throw new Error("Burada nota var; yalnız iki sesin de sustuğu yer silinebilir");
+    const unit = Number((headerField(model, "L").split("/")[1]) || 8);
+    const m = unitsPerBar(headerField(model, "M") || "4/4", unit);
+    const units = barUnits(model);
+    const starts = [];
+    units.reduce((u, n) => { starts.push(u); return u + n; }, 0);
+    const total = starts[starts.length - 1] + units[units.length - 1];
+    const f = (u) => (u >= to ? u - len : u > from ? from : u);
+    const count = Math.max(1, Math.ceil(f(total) / m));
+    const bars = Array.from({ length: count }, () => ({ vocal: "Z", ins: "Z", labels: [], meter: null, key: null, chords: [] }));
+    const barMap = starts.map((u) => Math.min(count - 1, Math.round(f(u) / m)));
+    model.bars.forEach((bar, b) => {
+      const into = bars[barMap[b]];
+      into.labels.push(...bar.labels);
+      if (bar.key) into.key = bar.key;
+    });
+    let out = { header: model.header, bars };
+    for (const voice of VOICES) out = writeLine(out, voice, lines[voice].map((n) => ({ ...n, u0: f(n.u0) })));
+    out = placeChords(out, chordLine(model).filter((c) => c.u < from || c.u >= to).map((c) => ({ ...c, u: f(c.u) })));
+    return { model: out, barMap };
+  }
+
   // ---- tidying a transcribed score for YuE2
   // A bar whose meter differs from the song's (a lone 2/4 in a 4/4 song) is folded away: enough
   // silence of both voices around it is cut (or rests added) for the song to be in one meter again;
@@ -1071,7 +1101,7 @@ const ScoreModel = (() => {
   }
 
   return { parse, serialize, sections, sectionOf, setSection, swapVoices, tieSafeRange,
-    voiceNotes, editNote, moveNote, voiceLine, writeLine, chordLine, placeChords, hasChords, withoutChords, keyInfo, tidy, melodyToIns, evenMeter, quantize, gridCheck, shiftFrom, resizeNote, insertBefore, removeNotes, clipNotes, pasteNotes, moveNotes, writeBar, pitchName, unitDenominator: (m) => Number((headerField(m, "L").split("/")[1]) || 8) };
+    voiceNotes, editNote, moveNote, voiceLine, writeLine, chordLine, placeChords, hasChords, withoutChords, keyInfo, tidy, melodyToIns, evenMeter, quantize, gridCheck, shiftFrom, resizeNote, insertBefore, removeNotes, removeSpan, clipNotes, pasteNotes, moveNotes, writeBar, pitchName, unitDenominator: (m) => Number((headerField(m, "L").split("/")[1]) || 8) };
 })();
 
 if (typeof module !== "undefined") module.exports = ScoreModel;

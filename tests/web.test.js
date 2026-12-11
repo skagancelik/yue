@@ -513,6 +513,20 @@ test("removeNotes, clipNotes and pasteNotes: delete, copy and paste making room"
   assert.strictEqual(ScoreModel.clipNotes(model, { vocal: [3] }), null);
 });
 
+test("removeSpan takes silence out and pulls what follows back", () => {
+  const model = ScoreModel.parse(`X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=96\nV: Vocal\nV: Ins\nK:C\n% intro\nV: Vocal\nc8d8z16|Z2|\nV: Ins\nZ3|\n% verse\nV: Vocal\nz16e16|z8g24|\nV: Ins\nZ2|`);
+  const vocal = (m) => m.bars.map((b) => b.vocal);
+  // Two empty bars between the sections: the verse moves back two bars with its label.
+  const bars = ScoreModel.removeSpan(model, 32, 96);
+  assert.deepStrictEqual(vocal(bars.model), ["c8d8z16", "z16e16", "z8g24"]);
+  assert.deepStrictEqual(bars.model.bars.map((b) => b.labels), [["intro"], ["verse"], []]);
+  assert.deepStrictEqual(bars.barMap, [0, 1, 1, 1, 2]);
+  // Less than a bar: the notes after it come earlier by that much, across the bar lines.
+  const short = ScoreModel.removeSpan(model, 16, 32);
+  assert.strictEqual(short.model.bars[3].vocal, "e16z8g8-");
+  assert.throws(() => ScoreModel.removeSpan(model, 8, 32), /nota var/);
+});
+
 test("insertSyllables puts pasted lyrics where their notes went; retag makes syllables a section", () => {
   const lyrics = "[Verse]\nbir iki üç\ndört beş\n[Chorus]\naltı yedi";   // 10 syllables on notes 0-9
   const map = [...Array(10).keys()];
