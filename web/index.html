@@ -52,7 +52,7 @@
 
         <label class="field-label">1 · Ses kaydı</label>
         <div id="drop" class="drop">
-          <input id="file" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff">
+          <input id="file" type="file" accept="audio/*,video/*,.mp4,.mov,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff">
           <div id="drop-empty">
             <div class="drop-icon"><i data-icon="upload"></i></div>
             <div><b>Ses dosyası sürükle</b> veya tıkla</div>
@@ -151,12 +151,22 @@
 
         <div id="sources-block" class="block hidden">
           <div class="block-head">
-            <button type="button" id="source-upload" class="btn ghost small"><i data-icon="upload"></i> Kayıt yükle</button>
-            <input id="source-file" type="file" multiple hidden accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff">
+            <div class="block-actions">
+              <button type="button" id="source-upload" class="btn ghost small" title="Ses ya da video dosyası (videonun sesi alınır)"><i data-icon="upload"></i> Kayıt yükle</button>
+              <button type="button" id="youtube-open" class="btn ghost small" title="Kendi YouTube videonun (liste dışı olanlar da) sesini al, melodisini notaya çıkar"><i data-icon="youtube"></i> YouTube'dan al</button>
+            </div>
+            <input id="source-file" type="file" multiple hidden accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff,.mp4,.mov">
           </div>
+          <form id="youtube-form" class="youtube-form hidden">
+            <input id="youtube-url" type="url" inputmode="url" autocomplete="off" required placeholder="YouTube bağlantısı (ör. https://youtube.com/shorts/…)">
+            <button type="submit" id="youtube-go" class="btn primary small">Al ve notaya çıkar</button>
+            <button type="button" id="youtube-cancel" class="btn ghost small">Vazgeç</button>
+            <p class="muted small">Videonun sesi alınır, melodi notaya çıkarılır ve hazır olunca zaman çizelgesinde açılır (GPU açılışıyla birkaç dakika). Liste dışı (unlisted) videolar bağlantıyla olur; gizli (private) olanlar olmaz.</p>
+            <p id="youtube-error" class="error small"></p>
+          </form>
           <div id="upload-list" class="upload-list"></div>
           <div id="sources" class="sources"></div>
-          <p id="sources-empty" class="muted small hidden">Bu şarkıya henüz kayıt yüklenmedi. Soldaki alana ya da yukarıdaki düğmeye bir ses kaydı bırak.</p>
+          <p id="sources-empty" class="muted small hidden">Bu şarkıya henüz kayıt yüklenmedi. Soldaki alana ya da yukarıdaki düğmeye bir ses ya da video kaydı bırak, veya YouTube'dan al.</p>
         </div>
 
         <div id="jobs-block" class="block">

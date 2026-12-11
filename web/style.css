@@ -155,6 +155,11 @@ audio { width: 100%; max-width: 100%; min-width: 0; height: 36px; }
 .block + .block { margin-top: 22px; }
 .block-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 #sources-block.over { outline: 1.5px dashed var(--accent); outline-offset: 6px; border-radius: var(--radius); }
+.block-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.youtube-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.youtube-form input { flex: 1 1 260px; min-width: 0; }
+.youtube-form p { flex-basis: 100%; margin: 0; }
+.youtube-form .error:empty { display: none; }
 .upload-list { display: grid; gap: 8px; margin-bottom: 10px; }
 .upload-list:empty { display: none; }
 .upload-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 12px; border-radius: 10px;

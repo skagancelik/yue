@@ -236,10 +236,50 @@ async function saveSourceText(item, style, lyrics, note, copyright) {
   return updated;
 }
 
+// A video (a phone recording, a YouTube Studio download) is uploaded as its sound only: decoded in
+// the browser and written as a mono WAV, small enough for the 40 MB limit.
+const isVideo = (file) => /^video\//.test(file.type) || /\.(mp4|mov|m4v|3gp|mkv)$/i.test(file.name);
+
+// 16-bit mono PCM WAV of a decoded AudioBuffer (channels averaged).
+function monoWav(buffer) {
+  const n = buffer.length, rate = buffer.sampleRate, channels = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
+  const out = new DataView(new ArrayBuffer(44 + n * 2));
+  const text = (at, value) => [...value].forEach((ch, i) => out.setUint8(at + i, ch.charCodeAt(0)));
+  text(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); text(8, "WAVE");
+  text(12, "fmt "); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  text(36, "data"); out.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    let v = 0;
+    for (const data of channels) v += data[i];
+    v = Math.max(-1, Math.min(1, v / (channels.length || 1)));
+    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return out.buffer;
+}
+
+async function soundOf(file) {
+  if (!isVideo(file)) return file;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  let decoded;
+  try {
+    let context;
+    try { context = new AudioCtx({ sampleRate: 32000 }); } catch (_) { context = new AudioCtx(); }
+    decoded = await context.decodeAudioData(await file.arrayBuffer());
+    context.close();
+  } catch (error) {
+    throw new Error("videonun sesi okunamadı (tarayıcı bu biçimi açamadı); sesi ayrı bir dosya olarak yükleyin");
+  }
+  const blob = new Blob([monoWav(decoded)], { type: "audio/wav" });
+  return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".wav", { type: "audio/wav" });
+}
+
 async function handleFile(file) {
   $("create-error").textContent = "";
   const folder = currentFolder();
   if (!folder) { $("create-error").textContent = "Önce bir şarkı seç"; return; }
+  try { file = await soundOf(file); } catch (error) { $("create-error").textContent = error.message; return; }
   if (file.size > 40 * 1024 * 1024) { $("create-error").textContent = "Dosya en fazla 40 MB olabilir"; return; }
   source = null;
   showSource(file.name, URL.createObjectURL(file), false);
@@ -297,6 +337,7 @@ async function uploadSources(files) {
     uploads.push(entry);
     renderUploads();
     try {
+      if (isVideo(file)) file = await soundOf(file);
       if (file.size > 40 * 1024 * 1024) throw new Error("en fazla 40 MB");
       const signed = await api("/uploads", {
         method: "POST", body: JSON.stringify({ filename: file.name, size: file.size, content_type: file.type || "application/octet-stream" }),
@@ -324,6 +365,63 @@ const sourcesBlock = $("sources-block");
 ["dragleave", "drop"].forEach((type) => sourcesBlock.addEventListener(type, () => sourcesBlock.classList.remove("over")));
 sourcesBlock.addEventListener("drop", (event) => { event.preventDefault(); uploadSources([...event.dataTransfer.files]); });
 
+// ---------------------------------------------------------------- YouTube import
+// A recording from the user's own YouTube video, by its link (unlisted videos too): the GPU box takes
+// its sound and extracts the melody; when the first design is ready it opens in the timeline.
+const openWhenReady = new Set(JSON.parse(sessionStorage.getItem("yue-open-when-ready") || "[]"));
+const keepOpenWhenReady = () => sessionStorage.setItem("yue-open-when-ready", JSON.stringify([...openWhenReady]));
+
+function showYoutubeForm(on) {
+  $("youtube-form").classList.toggle("hidden", !on);
+  $("youtube-error").textContent = "";
+  if (on) $("youtube-url").focus();
+}
+
+$("youtube-open").addEventListener("click", () => showYoutubeForm($("youtube-form").classList.contains("hidden")));
+$("youtube-cancel").addEventListener("click", () => showYoutubeForm(false));
+$("youtube-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const folder = currentFolder();
+  if (!folder) return;
+  const go = $("youtube-go");
+  go.disabled = true;
+  $("youtube-error").textContent = "";
+  try {
+    const result = await api(`/folders/${folder.id}/youtube`, {
+      method: "POST",
+      body: JSON.stringify({ url: $("youtube-url").value.trim(), copyright: $("credit-create").checked, stop_gpu: $("stop-gpu").checked }),
+    });
+    sources = [result.source, ...sources.filter((s) => s.id !== result.source.id)];
+    openWhenReady.add(result.source.id);
+    keepOpenWhenReady();
+    $("youtube-url").value = "";
+    showYoutubeForm(false);
+    if (view.tab !== "sources") setView({ ...view, tab: "sources" });
+    renderSources();
+    refresh();
+  } catch (error) {
+    $("youtube-error").textContent = error.message;
+  } finally {
+    go.disabled = false;
+  }
+});
+
+// A YouTube import of this session whose melody is out: open its first design in the timeline once.
+function openReadyImports() {
+  for (const id of [...openWhenReady]) {
+    const item = sources.find((s) => s.id === id);
+    if (!item || item.transcribe_status === "failed") { openWhenReady.delete(id); continue; }
+    if (transcribing(item) || !item.has_score) continue;
+    const first = sourceDesigns(item)[0];
+    if (!first) continue;
+    openWhenReady.delete(id);
+    if (currentFolder() && currentFolder().id === item.folder_id && !$("daw").open) {
+      openDesignDaw(item, first);
+    }
+  }
+  keepOpenWhenReady();
+}
+
 const CREDIT = "Söz & Beste: Serkan Kağan Çelik ©️ Tüm Hakları Saklıdır";
 
 function showCredit(line, on) {
@@ -350,26 +448,30 @@ function renderSources() {
     if (!node) {
       node = $("source-tpl").content.firstElementChild.cloneNode(true);
       node.dataset.id = item.id;
-      node.querySelector("audio").src = item.url;
     }
+    const audio = node.querySelector("audio");
+    audio.classList.toggle("hidden", !item.url);
+    if (item.url && !audio.getAttribute("src")) audio.src = item.url;
     node.classList.toggle("selected", !!source && source.id === item.id);
     node.querySelector(".source-name").textContent = item.name;
     showCredit(node.querySelector(".source-credit"), item.copyright);
     const used = jobs.filter((j) => j.source_id === item.id).length;
     const saved = item.style || item.lyrics;
     node.querySelector(".source-meta").textContent = [used ? `${used} düzenleme` : "", saved ? "stil ve söz kayıtlı" : "",
-      fmtAgo(item.created_at)].filter(Boolean).join(" · ");
+      item.youtube_url ? "YouTube'dan" : "", fmtAgo(item.created_at)].filter(Boolean).join(" · ");
     fillSourceScore(node, item);
     const audioPicked = source && source.id === item.id && !source.design_id;
     const use = node.querySelector(".use");
     Icons.set(use, audioPicked ? "check" : "headphones", audioPicked ? "Seçili" : "Bununla düzenle");
     use.className = `btn small use ${audioPicked ? "ghost" : "primary"}`;
     use.onclick = () => { selectSource(item); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    use.disabled = !!item.importing;
     // The notes, designs and the saved text are tools for fixing things by hand: folded away,
     // open only while one of them is in use.
     const more = node.querySelector(".source-advanced");
     const designCount = sourceDesigns(item).length;
     more.querySelector("summary").textContent = `Gelişmiş: nota ve eser tasarımları${designCount ? ` (${designCount})` : ""}`;
+    if (item.importing && item.transcribe_status === "failed") more.open = true;   // the error and "Tekrar dene"
     if ((source && source.id === item.id && source.design_id) || node.classList.contains("editing") || (designForm && designForm.sourceId === item.id)) more.open = true;
     renderDesigns(node.querySelector(".designs"), item);
     // Do not overwrite what is being typed while the library refreshes.
@@ -1744,6 +1846,7 @@ async function refresh() {
     jobs = library.jobs;
     renderGpu();
     render();
+    openReadyImports();
   } catch (error) {
     console.warn(error);
     if (!passcode) return;
