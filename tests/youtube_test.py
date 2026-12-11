@@ -38,3 +38,17 @@ for url in good:
 for url in bad:
     assert handler.youtube_id(url) is None, url
 print(f"youtube links: {len(good)} good, {len(bad)} refused")
+
+# The cookies.txt the studio keeps for yt-dlp: only YouTube/Google lines, and a signed-in session.
+line = lambda domain, name: "\t".join([domain, "TRUE", "/", "TRUE", "1999999999", name, "v"])
+text, count = handler.check_cookies("\n".join(["# Netscape HTTP Cookie File", line(".youtube.com", "SAPISID"),
+                                               line(".youtube.com", "PREF"), line(".example.com", "x"),
+                                               line("#HttpOnly_.google.com", "SID")]))
+assert count == 3 and "example.com" not in text and text.startswith("# Netscape"), text
+for broken in ["", "hello", line(".youtube.com", "PREF"), line(".example.com", "SAPISID"), "x" * 200_001]:
+    try:
+        handler.check_cookies(broken)
+    except handler.HttpError:
+        continue
+    raise AssertionError(f"accepted: {broken[:60]}")
+print("youtube cookies: kept 3 of 4 lines, 5 broken files refused")

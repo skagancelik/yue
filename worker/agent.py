@@ -644,17 +644,23 @@ def wait_watched(run):
 YTDLP = "/opt/yue/bin/yt-dlp"     # installed and kept fresh by boot.sh (YouTube changes often)
 DENO = "/opt/yue/bin/deno"         # yt-dlp's JavaScript runtime for YouTube's player challenges
 YOUTUBE_TIMEOUT = 5 * 60
+YOUTUBE_COOKIES = "private/youtube-cookies.txt"   # uploaded in the studio (api/handler.py save_youtube_cookies)
+YOUTUBE_SETTINGS = "__youtube__"
 YOUTUBE_MAX_SECONDS = 20 * 60
 
 
-def youtube_error(output):
+def youtube_error(output, cookies):
     """What went wrong with a YouTube download, in the user's words."""
     text = output.lower()
     if "not a bot" in text or "sign in to confirm" in text or "http error 429" in text:
-        return ("YouTube bu sunucudan indirmeye izin vermedi (bot denetimi). Videoyu telefonundan ya da "
-                "YouTube Studio'dan (İçerik › ⋮ › İndir) indirip \"Kayıt yükle\" ile yükleyebilirsin; video dosyası da olur.")
+        if cookies:
+            return ("YouTube yüklediğin çerezlerle de indirmeye izin vermedi; çerezler eskimiş olabilir. "
+                    "YouTube ayarlarından çerezleri yenileyip Tekrar dene'ye bas ya da videoyu dosya olarak yükle.")
+        return ("YouTube bu sunucudan çerezsiz indirmeye izin vermiyor (bot denetimi). \"YouTube'dan al\" › "
+                "YouTube ayarları'ndan çerez dosyanı bir kez yükleyip Tekrar dene'ye bas, ya da videoyu dosya olarak yükle.")
     if "private video" in text:
-        return "Video gizli (özel). Liste dışı (unlisted) yap ya da dosyayı \"Kayıt yükle\" ile yükle."
+        return ("Video gizli (özel). Liste dışı (unlisted) yap ya da videonun sahibi olan hesabın çerezlerini yükle."
+                if not cookies else "Video gizli ve yüklenen çerezlerin hesabı onu göremiyor. Liste dışı (unlisted) yap.")
     if "video unavailable" in text or "does not exist" in text:
         return "Video bulunamadı ya da kaldırılmış."
     if "age" in text and "confirm your age" in text:
@@ -677,18 +683,41 @@ def fetch_youtube(source, work):
                "--write-info-json", "-o", str(folder / "yt.%(ext)s")]
     if Path(DENO).exists():
         command += ["--js-runtimes", f"deno:{DENO}"]
+    # Signed in with the user's YouTube cookies: YouTube refuses AWS addresses without them. yt-dlp
+    # writes back the cookies YouTube rotates, so they are put back for the next download.
+    cookies = folder / "cookies.txt"
+    try:
+        s3.download_file(BUCKET, YOUTUBE_COOKIES, str(cookies))
+        cookies_before = cookies.read_bytes()
+        command += ["--cookies", str(cookies)]
+    except Exception:
+        cookies, cookies_before = None, None
     command.append(f"https://www.youtube.com/watch?v={source['youtube_id']}")
     try:
         run = subprocess.run(command, capture_output=True, text=True, timeout=YOUTUBE_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"YouTube'dan indirme {YOUTUBE_TIMEOUT // 60} dakikada bitmedi; tekrar deneyin")
     audio = [f for f in folder.iterdir() if f.name.startswith("yt.") and f.suffix not in (".json", ".part", ".ytdl")]
+    if cookies is not None:
+        try:
+            if cookies.exists() and cookies.read_bytes() != cookies_before and b"youtube.com" in cookies.read_bytes():
+                s3.upload_file(str(cookies), BUCKET, YOUTUBE_COOKIES,
+                               ExtraArgs={"ContentType": "text/plain", "ServerSideEncryption": "AES256"})
+        except Exception:
+            traceback.print_exc()
     if run.returncode != 0 or not audio:
         output = run.stdout + "\n" + run.stderr
         log("yt-dlp failed:", output[-3000:])
         if not audio and run.returncode == 0:
             raise RuntimeError(f"Video {YOUTUBE_MAX_SECONDS // 60} dakikadan uzun ya da çok büyük; kısaltıp dosya olarak yükleyin")
-        raise RuntimeError(youtube_error(output))
+        message = youtube_error(output, cookies is not None)
+        if cookies is not None and message.startswith("YouTube yüklediğin çerezlerle"):
+            table.update_item(Key={"id": YOUTUBE_SETTINGS}, UpdateExpression="SET cookies_failed_at = :t",
+                              ExpressionAttributeValues={":t": now()})
+        raise RuntimeError(message)
+    if cookies is not None:
+        table.update_item(Key={"id": YOUTUBE_SETTINGS}, UpdateExpression="SET cookies_ok_at = :t REMOVE cookies_failed_at",
+                          ExpressionAttributeValues={":t": now()})
     audio = audio[0]
     ext = audio.suffix.lstrip(".").lower() or "m4a"
     info = {}
