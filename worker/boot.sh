@@ -12,6 +12,9 @@ if ! python3 -c "import boto3, requests" 2>/dev/null || ! command -v ffmpeg >/de
   apt-get install -y -q python3-boto3 python3-requests ffmpeg git curl jq nodejs
 fi
 
+# YouTube import tools (yt-dlp + Deno); best effort and quick once present.
+timeout 300 bash $APP/worker/setup-youtube.sh || true
+
 install -m 644 $APP/worker/yue-agent.service /etc/systemd/system/yue-agent.service
 install -m 644 $APP/worker/yue2-serve.service /etc/systemd/system/yue2-serve.service
 systemctl daemon-reload

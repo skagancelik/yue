@@ -1,0 +1,40 @@
+"""YouTube links the studio takes (api/handler.py youtube_id), run without AWS."""
+import os
+import sys
+import types
+from pathlib import Path
+
+for name in ("boto3", "boto3.dynamodb", "boto3.dynamodb.conditions", "botocore", "botocore.config", "botocore.exceptions"):
+    sys.modules[name] = types.ModuleType(name)
+sys.modules["boto3"].client = lambda *a, **k: None
+sys.modules["boto3"].resource = lambda *a, **k: types.SimpleNamespace(Table=lambda name: None)
+sys.modules["boto3.dynamodb.conditions"].Key = object
+sys.modules["botocore.config"].Config = lambda **k: None
+sys.modules["botocore.exceptions"].ClientError = type("ClientError", (Exception,), {})
+for key, value in {"YUE_REGION": "eu-central-1", "YUE_BUCKET": "b", "YUE_TABLE": "t", "YUE_INSTANCE_ID": "i"}.items():
+    os.environ.setdefault(key, value)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+import handler  # noqa: E402
+
+ID = "dQw4w9WgXcQ"
+good = [
+    ID,
+    f"https://www.youtube.com/watch?v={ID}",
+    f"https://youtube.com/watch?v={ID}&t=10s",
+    f"https://m.youtube.com/watch?feature=share&v={ID}",
+    f"https://youtu.be/{ID}?si=abc",
+    f"youtu.be/{ID}",
+    f"https://www.youtube.com/shorts/{ID}",
+    f"https://youtube.com/shorts/{ID}?feature=share",
+    f"https://www.youtube.com/live/{ID}",
+    f"https://www.youtube-nocookie.com/embed/{ID}",
+    f"https://music.youtube.com/watch?v={ID}",
+    f"  https://www.youtube.com/shorts/{ID}  ",
+]
+bad = ["", "https://vimeo.com/123", f"https://evil.com/watch?v={ID}", f"https://youtube.com.evil.com/shorts/{ID}",
+       "https://www.youtube.com/watch?v=short", "https://www.youtube.com/@kanal", "https://www.youtube.com/playlist?list=PL1"]
+for url in good:
+    assert handler.youtube_id(url) == ID, url
+for url in bad:
+    assert handler.youtube_id(url) is None, url
+print(f"youtube links: {len(good)} good, {len(bad)} refused")

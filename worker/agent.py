@@ -479,6 +479,76 @@ def wait_watched(run):
     return output
 
 
+YTDLP = "/opt/yue/bin/yt-dlp"     # installed and kept fresh by boot.sh (YouTube changes often)
+DENO = "/opt/yue/bin/deno"         # yt-dlp's JavaScript runtime for YouTube's player challenges
+YOUTUBE_TIMEOUT = 5 * 60
+YOUTUBE_MAX_SECONDS = 20 * 60
+
+
+def youtube_error(output):
+    """What went wrong with a YouTube download, in the user's words."""
+    text = output.lower()
+    if "not a bot" in text or "sign in to confirm" in text or "http error 429" in text:
+        return ("YouTube bu sunucudan indirmeye izin vermedi (bot denetimi). Videoyu telefonundan ya da "
+                "YouTube Studio'dan (İçerik › ⋮ › İndir) indirip \"Kayıt yükle\" ile yükleyebilirsin; video dosyası da olur.")
+    if "private video" in text:
+        return "Video gizli (özel). Liste dışı (unlisted) yap ya da dosyayı \"Kayıt yükle\" ile yükle."
+    if "video unavailable" in text or "does not exist" in text:
+        return "Video bulunamadı ya da kaldırılmış."
+    if "age" in text and "confirm your age" in text:
+        return "Video yaş sınırlı; dosyayı \"Kayıt yükle\" ile yükle."
+    lines = [l for l in output.strip().splitlines() if l.strip()]
+    return "YouTube'dan indirilemedi: " + (lines[-1][-300:] if lines else "bilinmeyen hata")
+
+
+def fetch_youtube(source, work):
+    """The sound of the source's YouTube video, kept as the source's recording. Returns the source."""
+    source_id = source["id"]
+    if not Path(YTDLP).exists():
+        raise RuntimeError("YouTube indirici (yt-dlp) bu sunucuda kurulu değil; GPU'yu yeniden başlatıp tekrar deneyin")
+    update_source(source_id, transcribe_status="running", transcribe_message="YouTube'dan ses alınıyor")
+    folder = work / "youtube"
+    folder.mkdir(exist_ok=True)
+    command = [YTDLP, "--no-playlist", "--no-progress", "--no-warnings", "--no-cache-dir",
+               "-f", "bestaudio/best", "-x", "--max-filesize", "200M",
+               "--match-filter", f"duration <= {YOUTUBE_MAX_SECONDS}",
+               "--write-info-json", "-o", str(folder / "yt.%(ext)s")]
+    if Path(DENO).exists():
+        command += ["--js-runtimes", f"deno:{DENO}"]
+    command.append(f"https://www.youtube.com/watch?v={source['youtube_id']}")
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, timeout=YOUTUBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"YouTube'dan indirme {YOUTUBE_TIMEOUT // 60} dakikada bitmedi; tekrar deneyin")
+    audio = [f for f in folder.iterdir() if f.name.startswith("yt.") and f.suffix not in (".json", ".part", ".ytdl")]
+    if run.returncode != 0 or not audio:
+        output = run.stdout + "\n" + run.stderr
+        log("yt-dlp failed:", output[-3000:])
+        if not audio and run.returncode == 0:
+            raise RuntimeError(f"Video {YOUTUBE_MAX_SECONDS // 60} dakikadan uzun ya da çok büyük; kısaltıp dosya olarak yükleyin")
+        raise RuntimeError(youtube_error(output))
+    audio = audio[0]
+    ext = audio.suffix.lstrip(".").lower() or "m4a"
+    info = {}
+    try:
+        info = json.loads((folder / "yt.info.json").read_text())
+    except Exception:
+        pass
+    key = f"sources/{source_id}.{ext}"
+    types = {"m4a": "audio/mp4", "opus": "audio/ogg", "webm": "audio/webm", "mp3": "audio/mpeg", "ogg": "audio/ogg"}
+    s3.upload_file(str(audio), BUCKET, key, ExtraArgs={"ContentType": types.get(ext, "application/octet-stream")})
+    fields = {"key": key, "size": audio.stat().st_size, "transcribe_message": "Ses alındı, melodi çıkarılacak"}
+    title = (info.get("title") or "").strip()
+    if title and source.get("name_from_youtube"):
+        fields["name"] = title[:200]
+    if not update_source(source_id, **fields):
+        s3.delete_object(Bucket=BUCKET, Key=key)
+        raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
+    table.update_item(Key={"id": source_id}, UpdateExpression="REMOVE import_pending, name_from_youtube")
+    log("youtube fetched", source_id, source["youtube_id"], ext, audio.stat().st_size)
+    return table.get_item(Key={"id": source_id}).get("Item") or {**source, **fields}
+
+
 def process_transcribe(task):
     """The melody of one source recording, kept on the source to be edited first. Two models run side
     by side: SheetSage2 (GPU) gives the song's tempo, meter, key and chords; the voice model GAME (CPU,
@@ -495,6 +565,8 @@ def process_transcribe(task):
         source = table.get_item(Key={"id": source_id}).get("Item")
         if not source:
             raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
+        if source.get("import_pending"):
+            source = fetch_youtube(source, work)
         voice = voice_ready()
         models = "SheetSage2 + ses modeli" if voice else "SheetSage2"
         update_source(source_id, transcribe_status="running", transcribe_message=f"Melodi çıkarılıyor ({models})")

@@ -15,6 +15,7 @@ import re
 import time
 import unicodedata
 from urllib.parse import quote
+import urllib.parse
 import uuid
 
 import boto3
@@ -359,6 +360,8 @@ def create_jobs(body):
         score_text, score_from = body["abc"], "prepared"
     if source_id:
         source = get_item(source_id, SOURCES, "Beste bulunamadı")
+        if source.get("import_pending"):
+            raise HttpError(409, "Bu kaydın sesi YouTube'dan henüz alınmadı")
         upload_key, body["source_name"] = source["key"], source["name"]
         if score_text is None and design:
             score_key, score_from = design["score_key"], "design"
@@ -629,7 +632,10 @@ def public_source(source):
     out["lyrics"] = source.get("lyrics") or ""
     out["note"] = source.get("note") or ""
     out["copyright"] = bool(source.get("copyright"))
-    out["url"] = presign_get(source["key"])
+    out["importing"] = bool(source.get("import_pending"))
+    out["url"] = None if out["importing"] else presign_get(source["key"])
+    if source.get("youtube_id"):
+        out["youtube_url"] = f"https://youtu.be/{source['youtube_id']}"
     out["score_edited"] = bool(source.get("score_key"))
     out["score_updated_at"] = source.get("score_updated_at")
     if source.get("score_key"):
@@ -855,6 +861,52 @@ def create_source(folder_id, body):
         source["copyright"] = True
     table.put_item(Item=source)
     return public_source(source)
+
+
+YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def youtube_id(url):
+    """The video id of a YouTube link (watch, youtu.be, shorts, live, embed), or of a bare id."""
+    url = (url or "").strip()
+    if YOUTUBE_ID.fullmatch(url):
+        return url
+    parsed = urllib.parse.urlparse(url if "://" in url else "https://" + url)
+    host = (parsed.hostname or "").lower().removeprefix("www.").removeprefix("m.").removeprefix("music.")
+    parts = [p for p in parsed.path.split("/") if p]
+    if host == "youtu.be":
+        candidate = parts[0] if parts else ""
+    elif host in ("youtube.com", "youtube-nocookie.com"):
+        if parts == ["watch"]:
+            candidate = (urllib.parse.parse_qs(parsed.query).get("v") or [""])[0]
+        else:
+            candidate = parts[1] if len(parts) > 1 and parts[0] in ("shorts", "live", "embed", "v") else ""
+    else:
+        return None
+    return candidate if YOUTUBE_ID.fullmatch(candidate) else None
+
+
+def create_youtube_source(folder_id, body):
+    """A recording from one of the user's YouTube videos (unlisted ones too, by link): the GPU box
+    downloads its sound and extracts the melody in one go, so it opens in the editor."""
+    get_folder(folder_id)
+    video = youtube_id(validate_text(body, "url", 500))
+    if not video:
+        raise HttpError(400, "Bu bir YouTube video bağlantısı değil (ör. https://youtube.com/shorts/…)")
+    source_id = uuid.uuid4().hex
+    name = validate_text(body, "name", 200, required=False)
+    # The sound's real format is known once downloaded; the worker sets the key then.
+    source = {"id": source_id, "owner": SOURCES, "folder_id": folder_id, "key": f"sources/{source_id}.m4a",
+              "name": name or f"YouTube {video}", "size": 0, "created_at": now() * 1000,
+              "youtube_id": video, "import_pending": True}
+    if not name:
+        source["name_from_youtube"] = True
+    if validate_flag(body, "copyright", default=False):
+        source["copyright"] = True
+    table.put_item(Item=source)
+    create_transcription(source_id, validate_flag(body, "stop_gpu", default=False))
+    gpu_state = ensure_gpu(quick=True)
+    return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
 
 
 def delete_source(source_id):
@@ -1089,6 +1141,7 @@ ROUTES = [
     ("PATCH", r"/api/folders/([0-9a-f]{32})", lambda e, m: rename_folder(m.group(1), parse_body(e))),
     ("DELETE", r"/api/folders/([0-9a-f]{32})", lambda e, m: delete_folder(m.group(1))),
     ("POST", r"/api/folders/([0-9a-f]{32})/sources", lambda e, m: create_source(m.group(1), parse_body(e))),
+    ("POST", r"/api/folders/([0-9a-f]{32})/youtube", lambda e, m: create_youtube_source(m.group(1), parse_body(e))),
     ("PATCH", r"/api/sources/([0-9a-f]{32})", lambda e, m: update_source(m.group(1), parse_body(e))),
     ("DELETE", r"/api/sources/([0-9a-f]{32})", lambda e, m: delete_source(m.group(1))),
     ("PUT", r"/api/sources/([0-9a-f]{32})/score", lambda e, m: save_source_score(m.group(1), parse_body(e))),
