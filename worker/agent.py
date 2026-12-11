@@ -4,15 +4,21 @@ DynamoDB, publishes results to S3 and powers the instance off when idle.
 Runs as root under systemd (yue-agent.service). Uses only system python3 +
 python3-boto3 + python3-requests so it works before the ML venv exists.
 """
+import difflib
 import json
 import os
+import shutil
 from decimal import Decimal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
+import unicodedata
+import urllib.parse
 import uuid
+import zipfile
 from pathlib import Path
 
 import boto3
@@ -680,6 +686,73 @@ def youtube_error(output, cookies):
     return "YouTube'dan indirilemedi: " + (lines[-1][-300:] if lines else "bilinmeyen hata")
 
 
+VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".m4v", ".3gp", ".avi", ".flv", ".mpg", ".mpeg", ".wmv")
+
+
+def plain(text):
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.lower()) if ch.isalnum())
+
+
+def fetch_portability(source, work):
+    """The sound of a video from the user's Google Data Portability archive (the browser asked Google
+    for it and passed its signed links): the archive is downloaded, the video whose file name is
+    closest to the video's title is taken, and its sound kept as the source's recording."""
+    source_id = source["id"]
+    update_source(source_id, transcribe_status="running", transcribe_message="Google arşivinden video alınıyor")
+    folder = work / "portability"
+    folder.mkdir(exist_ok=True)
+    # (title, archive, member or None) for every video in the archive; only the chosen one is unpacked.
+    videos = []
+    for n, url in enumerate(source["portability_urls"]):
+        touch()
+        archive = folder / f"part{n}"
+        with requests.get(url, stream=True, timeout=600) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f"Google arşivi indirilemedi (HTTP {response.status_code}); bağlantıların süresi dolmuş olabilir, videoyu yeniden seçin")
+            with archive.open("wb") as handle:
+                for chunk in response.iter_content(1 << 20):
+                    handle.write(chunk)
+                    touch()
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as bundle:
+                videos += [(Path(i.filename).stem, archive, i.filename) for i in bundle.infolist()
+                           if not i.is_dir() and i.filename.lower().endswith(VIDEO_EXT)]
+        elif tarfile.is_tarfile(archive):
+            with tarfile.open(archive) as bundle:
+                videos += [(Path(i.name).stem, archive, i.name) for i in bundle.getmembers()
+                           if i.isfile() and i.name.lower().endswith(VIDEO_EXT)]
+        else:
+            videos.append((urllib.parse.unquote(Path(urllib.parse.urlparse(url).path).stem), archive, None))
+    if not videos:
+        raise RuntimeError("Google arşivinde video yok. Video herkese açık ya da liste dışı mı? Gizli videolar bu yolla gelmiyor.")
+    title = plain(source.get("name") or "")
+    name, archive, member = max(videos, key=lambda v: difflib.SequenceMatcher(None, plain(v[0]), title).ratio())
+    log("portability videos", [v[0] for v in videos], "chosen", name)
+    video = archive
+    if member is not None:
+        video = folder / ("video" + Path(member).suffix.lower())
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as bundle, bundle.open(member) as src, video.open("wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+        else:
+            with tarfile.open(archive) as bundle, bundle.extractfile(member) as src, video.open("wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+    audio = folder / "sound.flac"
+    run = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(video), "-vn", "-ac", "2", str(audio)],
+                         capture_output=True, text=True, timeout=600)
+    if run.returncode != 0 or not audio.exists():
+        raise RuntimeError("Videonun sesi ayrılamadı: " + (run.stderr.strip().splitlines() or ["?"])[-1][-300:])
+    key = f"sources/{source_id}.flac"
+    s3.upload_file(str(audio), BUCKET, key, ExtraArgs={"ContentType": "audio/flac"})
+    if not update_source(source_id, key=key, size=audio.stat().st_size, transcribe_message="Ses alındı, melodi çıkarılacak"):
+        s3.delete_object(Bucket=BUCKET, Key=key)
+        raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
+    table.update_item(Key={"id": source_id},
+                      UpdateExpression="REMOVE import_pending, name_from_youtube, portability_urls, portability_job")
+    log("portability fetched", source_id, name, audio.stat().st_size)
+    return table.get_item(Key={"id": source_id}).get("Item") or source
+
+
 def fetch_youtube(source, work):
     """The sound of the source's YouTube video, kept as the source's recording. Returns the source."""
     source_id = source["id"]
@@ -768,7 +841,7 @@ def process_transcribe(task):
         if not source:
             raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
         if source.get("import_pending"):
-            source = fetch_youtube(source, work)
+            source = fetch_portability(source, work) if source.get("portability_urls") else fetch_youtube(source, work)
         voice = voice_ready()
         models = "SheetSage2 + ses modeli" if voice else "SheetSage2"
         update_source(source_id, transcribe_status="running", transcribe_message=f"Melodi çıkarılıyor ({models})")
