@@ -39,6 +39,7 @@ SOURCES = "sources"
 STYLES = "styles"
 DESIGNS = "designs"        # a source's named scores to make covers from (score, lyrics, layout, tracks)
 MAX_DESIGNS = 40
+ACE_TEXT = 4096            # ACE-Music reads at most this many characters of style and lyrics together
 MAX_VARIANTS = 4           # variants of one request, each its own job with its own seed
 TASKS = "tasks"            # GPU queue items that are not covers (stem separation)
 STEM_KEYS = ("instrumental_key", "instrumental_mp3_key", "vocals_key")
@@ -253,6 +254,7 @@ def public_job(job):
         "upload_key", "folder_id", "source_id", "stems_status", "stems_message", "stems_error", "lyrics_start", "lyrics_layout",
         "style_base", "design_id", "design_name", "lyric_status", "lyric_error", "lyric_heard")}
     out["lyric_check"] = bool(job.get("lyric_check"))
+    out["model"] = job.get("model") or "yue2"
     out["lyric_score"] = int(job["lyric_score"]) if job.get("lyric_score") is not None else None
     out["instrumental"] = bool(job.get("instrumental"))
     out["cfg_scale"] = float(job["cfg_scale"]) if job.get("cfg_scale") is not None else None
@@ -369,6 +371,14 @@ def create_jobs(body):
         # the melody itself.
     else:
         upload_key = validate_text(body, "upload_key", 200)
+    # The song model: YuE2 (the default) or ACE-Music V1 Flash (worker/ace.py). Both read the same
+    # prepared score; ACE-Music never works from audio, so a cover from the recording gets the
+    # recording's melody extraction first.
+    model = body.get("model", "yue2")
+    if model not in ("yue2", "ace"):
+        raise HttpError(400, "model yue2 ya da ace olmalı")
+    if model == "ace" and not source_id:
+        raise HttpError(400, "ACE-Music için kayıt bir şarkıya (besteye) eklenmiş olmalı; nota ondan çıkarılır")
     if not re.fullmatch(r"(uploads|sources)/[0-9a-f]{32}\.[a-z0-9]+", upload_key):
         raise HttpError(400, "Geçersiz dosya anahtarı")
     check_upload_size(upload_key)
@@ -419,6 +429,14 @@ def create_jobs(body):
     # lyrics are laid on its phrases and named by their tags (worker/prepare.js), then YuE2 gets that
     # score. Without a transcription the cover falls back to YuE2-Turbo's own.
     prepare = bool(source_id) and score_text is None and not score_key and has_words(lyrics)
+    # ACE-Music from the recording with no words to lay on it: it gets the recording's newest melody
+    # extraction as it is (queued like a prepared cover's).
+    needs_transcript = model == "ace" and score_text is None and not score_key
+    if model == "ace":
+        cfg_scale = None   # YuE2's guidance; ACE-Music's own default is its evaluated recipe
+        if score_text is not None and len(style.strip()) + len(lyrics.strip()) > ACE_TEXT:
+            raise HttpError(400, f"ACE-Music stil ve sözü birlikte en çok {ACE_TEXT} karakter okur; "
+                                 f"bu istek {len(style.strip()) + len(lyrics.strip())} karakter. Sözü ya da stili kısalt.")
     seed = body.get("seed")
     if seed is None:
         seed = int.from_bytes(os.urandom(4), "big") & 0x7FFFFFFF
@@ -452,6 +470,8 @@ def create_jobs(body):
                                ContentType="text/plain; charset=utf-8", MetadataDirective="REPLACE")
         if prepare:
             job["prepare"] = True
+        if model == "ace":
+            job["model"] = "ace"
         if cot == "full":
             job["cot"] = "full"
         if instrumental:
@@ -470,7 +490,7 @@ def create_jobs(body):
             job["stop_after"] = True
         table.put_item(Item=job)
         jobs.append(job)
-    if prepare:
+    if prepare or needs_transcript:
         queue_transcription(source, stop_after=False)
     gpu_state = ensure_gpu(quick=True)
     return {"jobs": [public_job(j) for j in jobs], "gpu": gpu_state}
@@ -1122,7 +1142,7 @@ def status():
         "gpu": gpu,
         "worker": {k: worker.get(k) for k in ("state", "message", "heartbeat_at", "last_activity_at",
                                               "boot_seconds", "load_seconds", "instance_type", "requested_type",
-                                              "no_capacity_since", "last_capacity_try_at")},
+                                              "no_capacity_since", "last_capacity_try_at", "ace_ready", "engine")},
         "queued": len(queue),
         "idle_minutes": IDLE_MINUTES,
         "now": now(),

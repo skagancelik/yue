@@ -26,6 +26,8 @@ IDLE_MINUTES = int(os.environ.get("YUE_IDLE_MINUTES", "10"))
 APP = Path("/opt/yue/app")
 WORK = Path("/opt/yue/work")
 TURBO = "http://127.0.0.1:8000"
+ACE = "http://127.0.0.1:23765"     # ACE-Music V1 Flash (ace-serve.service, installed by setup-ace.sh)
+ACE_INSTALLED = Path("/opt/yue/ace/.installed")
 WORKER_ID = "__worker__"
 MAX_PARALLEL = 2          # matches YUE2_AR_CONCURRENCY in turbo.env
 MAX_ATTEMPTS = 2
@@ -49,6 +51,7 @@ state = {"state": "booting", "message": "Açılıyor"}
 active = {}               # job id -> thread
 last_activity = time.time()
 turbo_up = False          # YuE2 holds ~21 GB of the GPU; it is stopped while a separation runs
+engine = None             # the song model on the GPU: "yue2", "ace" or None; one at a time (each fills the card)
 stop_requested = False    # a finished cover asked for "stop the GPU when done" (waits for its stems and the queue)
 STOP_GRACE = 30           # seconds of quiet before that stop, so a just-queued stems task shows up in the queue index
 
@@ -86,7 +89,8 @@ def heartbeat():
     busy = bool(active) or fields["state"] in ("setup", "loading")
     if busy:
         touch()
-    fields.update(heartbeat_at=now(), last_activity_at=int(last_activity), active_jobs=len(active))
+    fields.update(heartbeat_at=now(), last_activity_at=int(last_activity), active_jobs=len(active),
+                  ace_ready=ACE_INSTALLED.exists(), engine=engine or "none")
     try:
         fields["instance_type"] = imds("instance-type")
     except Exception:
@@ -152,8 +156,10 @@ def turbo_headers():
 
 
 def start_turbo():
-    global turbo_up
+    global turbo_up, engine
     set_state("loading", "Model GPU'ya yükleniyor")
+    subprocess.run(["systemctl", "stop", "ace-serve.service"])   # the other song model leaves the GPU
+    engine = None
     subprocess.run(["systemctl", "restart", "yue2-serve.service"], check=True)
     started = time.monotonic()
     deadline = time.time() + 30 * 60
@@ -162,6 +168,7 @@ def start_turbo():
             response = requests.get(f"{TURBO}/health/ready", timeout=5)
             if response.status_code == 200:
                 turbo_up = True
+                engine = "yue2"
                 log(f"model load {time.monotonic() - started:.0f}s")
                 table.update_item(Key={"id": WORKER_ID}, UpdateExpression="SET load_seconds = :l",
                                   ExpressionAttributeValues={":l": int(time.monotonic() - started)})
@@ -175,6 +182,48 @@ def start_turbo():
             raise RuntimeError("yue2-serve.service crashed, see /var/log/yue2-serve.log")
         time.sleep(5)
     raise RuntimeError("YuE2-Turbo did not become ready in 30 minutes")
+
+
+def start_ace():
+    """ACE-Music on the GPU in place of YuE2 (each holds most of the 24 GB card)."""
+    global turbo_up, engine
+    if not ACE_INSTALLED.exists():
+        raise RuntimeError("ACE-Music bu sunucuda kurulu değil (kurulum başarısız olmuş olabilir); "
+                           "GPU'yu yeniden başlatıp tekrar deneyin ya da YuE2 ile üretin")
+    set_state("loading", "ACE-Music GPU'ya yükleniyor")
+    subprocess.run(["systemctl", "stop", "yue2-serve.service"])
+    turbo_up, engine = False, None
+    subprocess.run(["systemctl", "restart", "ace-serve.service"], check=True)
+    started = time.monotonic()
+    deadline = time.time() + 30 * 60
+    while time.time() < deadline:
+        try:
+            info = requests.get(f"{ACE}/api/info", timeout=5).json()
+            if info.get("readiness") == "ready":
+                engine = "ace"
+                log(f"ACE-Music load {time.monotonic() - started:.0f}s", info.get("lm_backend"), info.get("flash_precision"))
+                touch()
+                return
+            if info.get("readiness") == "failed":
+                raise RuntimeError("ACE-Music modelleri yüklenemedi, bkz. /var/log/ace-serve.log")
+        except (requests.RequestException, ValueError):
+            pass
+        restarts = subprocess.run(["systemctl", "show", "-p", "NRestarts", "--value", "ace-serve.service"],
+                                  capture_output=True, text=True).stdout.strip()
+        if subprocess.run(["systemctl", "is-failed", "--quiet", "ace-serve.service"]).returncode == 0 \
+                or (restarts.isdigit() and int(restarts) >= 2):
+            subprocess.run(["systemctl", "stop", "ace-serve.service"])
+            raise RuntimeError("ACE-Music servisi açılırken çöktü, bkz. /var/log/ace-serve.log")
+        touch()
+        time.sleep(5)
+    raise RuntimeError("ACE-Music 30 dakikada hazır olmadı")
+
+
+def start_engine(model):
+    if model == "ace":
+        start_ace()
+    else:
+        start_turbo()
 
 
 # ------------------------------------------------------------------ jobs
@@ -232,16 +281,25 @@ STAGE_TEXT = {
 }
 
 
+def model_of(job):
+    return "ace" if job.get("model") == "ace" else "yue2"
+
+
+MODEL_NAME = {"yue2": "YuE2", "ace": "ACE-Music"}
+
+
 def process(job):
     global stop_requested
     job_id = job["id"]
     touch()
     work = WORK / job_id
     work.mkdir(parents=True, exist_ok=True)
+    model = model_of(job)
     try:
-        # A prepared score goes to YuE2 directly (no SheetSage2 transcription), with cot "full" when it
-        # carries chords to play to, else "melody"; otherwise the recording is sent and the melody is
-        # extracted from it.
+        # A prepared score goes to the model directly (no SheetSage2 transcription), with cot "full"
+        # when it carries chords to play to, else "melody" (YuE2); otherwise YuE2 gets the recording
+        # and extracts the melody itself. ACE-Music always needs a score: without a design or words to
+        # lay on the recording it gets the recording's newest melody extraction.
         score = None
         style, lyrics, cot = job["style"], job["lyrics"], job.get("cot") or "melody"
         if job.get("score_key"):
@@ -252,97 +310,37 @@ def process(job):
             prepared = prepare_from_recording(job, work)
             if prepared:
                 score, lyrics, style, cot = prepared["abc"], prepared["lyrics"], prepared["style"], prepared["cot"]
-        if score is None:
-            source = work / Path(job["upload_key"]).name
-            s3.download_file(BUCKET, job["upload_key"], str(source))
-        update_job(job_id, stage="submitting", message="Modele gönderiliyor")
-        # Stronger style guidance when the job asks for it (YuE2's cfg_scale; left out = its default).
-        guidance = {"cfg_scale": float(job["cfg_scale"])} if job.get("cfg_scale") is not None else {}
-        # The inference worker restarts itself after a failed job; wait instead of failing.
-        deadline = time.time() + 10 * 60
-        while True:
-            touch()
-            headers = {**turbo_headers(), "Idempotency-Key": job_id}
-            if score is not None:
-                response = requests.post(
-                    f"{TURBO}/v1/jobs", headers=headers, timeout=120,
-                    json={"style": style, "lyrics": lyrics, "seed": int(job["seed"]),
-                          "cot": cot, "abc": score, **guidance})
-            else:
-                with source.open("rb") as handle:
-                    response = requests.post(
-                        f"{TURBO}/v1/covers", headers=headers,
-                        files={"audio": (source.name, handle)},
-                        data={"style": job["style"], "lyrics": job["lyrics"], "seed": str(int(job["seed"])),
-                              **{k: str(v) for k, v in guidance.items()}},
-                        timeout=120)
-            if response.status_code != 503 or time.time() > deadline:
-                break
-            update_job(job_id, message="Model hazırlanıyor, bekleniyor")
-            time.sleep(5)
-        if response.status_code >= 400:
-            raise RuntimeError(f"Model isteği reddetti: {response.text[:300]}")
-        turbo_id = response.json()["id"]
-        update_job(job_id, turbo_id=turbo_id)
-
-        last_stage = None
-        last_write = 0
-        while True:
-            time.sleep(2)
-            touch()
-            status = requests.get(f"{TURBO}/v1/jobs/{turbo_id}", headers=turbo_headers(), timeout=30).json()
-            record = table.get_item(Key={"id": job_id}, ProjectionExpression="cancel_requested").get("Item", {})
-            if record.get("cancel_requested"):
-                requests.post(f"{TURBO}/v1/jobs/{turbo_id}/cancel", headers=turbo_headers(), timeout=30)
-            stage = status.get("stage") or status.get("status")
-            if status["status"] in ("succeeded", "truncated", "failed", "cancelled"):
-                break
-            if stage != last_stage or time.time() - last_write > 10:
-                update_job(job_id, stage=stage, message=STAGE_TEXT.get(stage, stage),
-                           tokens=status.get("tokens") or {})
-                last_stage, last_write = stage, time.time()
-
-        if status["status"] == "cancelled":
+        if model == "ace":
+            if score is None:
+                score = recording_score(job)
+            result = generate_ace(job, work, score, lyrics, style)
+        else:
+            result = generate_yue(job, work, score, lyrics, style, cot)
+        if result["status"] == "cancelled":
             update_job(job_id, status="cancelled", stage="cancelled", message="İptal edildi", finished_at=now())
             return
-        if status["status"] == "failed":
-            error = status.get("error") or {}
-            message = error.get("message") or ""
-            if score is not None and job.get("prepare"):
-                message = (f"Model kayıttan hazırlanan notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
-                           "Tekrar deneyin ya da bestede bir eser tasarımı açıp notayı kontrol edin.")
-            elif score is not None:
-                message = (f"Model düzeltilmiş notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
-                           "Notayı kontrol edin veya bestenin notasını özgün haline döndürün.")
-            elif not message or message.startswith("Inference failed"):
-                message = ("Model bu besteden düzenleme üretemedi (çoğunlukla melodi çıkarılamadığında olur). "
-                           "Başka bir kayıt veya farklı bir kesit deneyin.")
-            raise RuntimeError(message)
 
         update_job(job_id, stage="publishing", message="Dosyalar hazırlanıyor")
-        flac, mp3, abc = work / "cover.flac", work / "cover.mp3", work / "score.abc"
-        download(f"{TURBO}/v1/jobs/{turbo_id}/audio", flac)
+        flac, mp3, abc = result["flac"], work / "cover.mp3", result.get("abc")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(flac), "-codec:a", "libmp3lame",
                         "-b:a", "320k", str(mp3)], check=True)
         keys = {"flac_key": f"outputs/{job_id}/cover.flac", "mp3_key": f"outputs/{job_id}/cover.mp3"}
         s3.upload_file(str(flac), BUCKET, keys["flac_key"], ExtraArgs={"ContentType": "audio/flac"})
         s3.upload_file(str(mp3), BUCKET, keys["mp3_key"], ExtraArgs={"ContentType": "audio/mpeg"})
-        if download(f"{TURBO}/v1/jobs/{turbo_id}/score", abc, required=False):
+        if abc and abc.exists():
             keys["abc_key"] = f"outputs/{job_id}/score.abc"
             s3.upload_file(str(abc), BUCKET, keys["abc_key"], ExtraArgs={"ContentType": "text/plain; charset=utf-8"})
             if score is None and job.get("source_id"):
                 keep_transcript(job["source_id"], abc)
-        result = status.get("result") or {}
-        timing = result.get("timing") or {}
         stems = stems_fields(job)
         update_job(job_id, status="succeeded", stage="done", message="Hazır", finished_at=now(), **stems,
                    duration=Decimal(str(round(float(result.get("audio_seconds") or 0), 1))),
-                   truncated=status["status"] == "truncated",
+                   truncated=result["status"] == "truncated",
                    gpu_seconds=now() - int(job.get("started_at") or now()),   # wall seconds of this attempt
-                   timing=json.loads(json.dumps(timing), parse_float=lambda v: str(v)), **keys)
+                   timing=json.loads(json.dumps(result.get("timing") or {}), parse_float=lambda v: str(v)), **keys)
         if stems.get("stems_status") == "queued":
             queue_stems(job_id)
-        log("done", job_id)
+        log("done", job_id, model)
     except Exception as error:
         traceback.print_exc()
         update_job(job_id, status="failed", stage="failed", message="Hata", error=str(error)[:500],
@@ -353,6 +351,170 @@ def process(job):
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(job_id, None)
         touch()
+
+
+def generate_yue(job, work, score, lyrics, style, cot):
+    """One song by YuE2-Turbo: from the score when there is one, else from the recording.
+    Returns {status, flac, abc, audio_seconds, timing}; raises RuntimeError when it fails."""
+    job_id = job["id"]
+    if score is None:
+        source = work / Path(job["upload_key"]).name
+        s3.download_file(BUCKET, job["upload_key"], str(source))
+    update_job(job_id, stage="submitting", message="Modele gönderiliyor")
+    # Stronger style guidance when the job asks for it (YuE2's cfg_scale; left out = its default).
+    guidance = {"cfg_scale": float(job["cfg_scale"])} if job.get("cfg_scale") is not None else {}
+    # The inference worker restarts itself after a failed job; wait instead of failing.
+    deadline = time.time() + 10 * 60
+    while True:
+        touch()
+        headers = {**turbo_headers(), "Idempotency-Key": job_id}
+        if score is not None:
+            response = requests.post(
+                f"{TURBO}/v1/jobs", headers=headers, timeout=120,
+                json={"style": style, "lyrics": lyrics, "seed": int(job["seed"]),
+                      "cot": cot, "abc": score, **guidance})
+        else:
+            with source.open("rb") as handle:
+                response = requests.post(
+                    f"{TURBO}/v1/covers", headers=headers,
+                    files={"audio": (source.name, handle)},
+                    data={"style": job["style"], "lyrics": job["lyrics"], "seed": str(int(job["seed"])),
+                          **{k: str(v) for k, v in guidance.items()}},
+                    timeout=120)
+        if response.status_code != 503 or time.time() > deadline:
+            break
+        update_job(job_id, message="Model hazırlanıyor, bekleniyor")
+        time.sleep(5)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Model isteği reddetti: {response.text[:300]}")
+    turbo_id = response.json()["id"]
+    update_job(job_id, turbo_id=turbo_id)
+
+    last_stage = None
+    last_write = 0
+    while True:
+        time.sleep(2)
+        touch()
+        status = requests.get(f"{TURBO}/v1/jobs/{turbo_id}", headers=turbo_headers(), timeout=30).json()
+        record = table.get_item(Key={"id": job_id}, ProjectionExpression="cancel_requested").get("Item", {})
+        if record.get("cancel_requested"):
+            requests.post(f"{TURBO}/v1/jobs/{turbo_id}/cancel", headers=turbo_headers(), timeout=30)
+        stage = status.get("stage") or status.get("status")
+        if status["status"] in ("succeeded", "truncated", "failed", "cancelled"):
+            break
+        if stage != last_stage or time.time() - last_write > 10:
+            update_job(job_id, stage=stage, message=STAGE_TEXT.get(stage, stage),
+                       tokens=status.get("tokens") or {})
+            last_stage, last_write = stage, time.time()
+
+    if status["status"] == "cancelled":
+        return {"status": "cancelled"}
+    if status["status"] == "failed":
+        error = status.get("error") or {}
+        message = error.get("message") or ""
+        if score is not None and job.get("prepare"):
+            message = (f"Model kayıttan hazırlanan notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
+                       "Tekrar deneyin ya da bestede bir eser tasarımı açıp notayı kontrol edin.")
+        elif score is not None:
+            message = (f"Model düzeltilmiş notadan düzenleme üretemedi: {message or 'bilinmeyen hata'}. "
+                       "Notayı kontrol edin veya bestenin notasını özgün haline döndürün.")
+        elif not message or message.startswith("Inference failed"):
+            message = ("Model bu besteden düzenleme üretemedi (çoğunlukla melodi çıkarılamadığında olur). "
+                       "Başka bir kayıt veya farklı bir kesit deneyin.")
+        raise RuntimeError(message)
+
+    flac, abc = work / "cover.flac", work / "score.abc"
+    download(f"{TURBO}/v1/jobs/{turbo_id}/audio", flac)
+    if not download(f"{TURBO}/v1/jobs/{turbo_id}/score", abc, required=False):
+        abc = None
+    result = status.get("result") or {}
+    return {"status": status["status"], "flac": flac, "abc": abc,
+            "audio_seconds": result.get("audio_seconds"), "timing": result.get("timing") or {}}
+
+
+def recording_score(job):
+    """ACE-Music sings from a score, never from audio: a cover from the recording with no words to
+    lay on it (or whose words could not be laid) gets the recording's newest melody extraction, the
+    one the API queued before the cover."""
+    source = table.get_item(Key={"id": job.get("source_id") or "-"}).get("Item")
+    versions = transcript_versions(source) if source else []
+    if not versions:
+        error = (source or {}).get("transcribe_error")
+        raise RuntimeError("ACE-Music kayıttan doğrudan üretemez, kaydın notası gerekir; melodi notaya çıkarılamadı"
+                           + (f" ({error})" if error else "") + ". Kayıtta \"Notayı çıkar\" ile tekrar deneyin ya da YuE2 ile üretin.")
+    return s3.get_object(Bucket=BUCKET, Key=versions[-1]["key"])["Body"].read().decode("utf-8")
+
+
+def generate_ace(job, work, score, lyrics, style):
+    """One song by ACE-Music V1 Flash (its own HTTP service, worker/ace.py): the style as its
+    caption, the lyrics, the score it follows (tempo, key and metre from the score's header), and a
+    length that fits the score. Returns {status, flac, abc, audio_seconds, timing}."""
+    sys.path.insert(0, str(APP / "worker"))
+    import ace
+    job_id = job["id"]
+    problem = ace.text_error(style, lyrics)
+    if problem:
+        raise RuntimeError(problem)
+    update_job(job_id, stage="submitting", message="ACE-Music'e gönderiliyor")
+    body = ace.session_request(style, lyrics, job["seed"], abc=score, concurrency=MAX_PARALLEL)
+    deadline = time.time() + 10 * 60
+    while True:
+        touch()
+        response = requests.post(f"{ACE}/api/sessions", json=body, timeout=60)
+        if response.status_code != 503 or time.time() > deadline:
+            break
+        update_job(job_id, message="ACE-Music hazırlanıyor, bekleniyor")
+        time.sleep(5)
+    if response.status_code >= 400:
+        raise RuntimeError(f"ACE-Music isteği reddetti: {response.text[:300]}")
+    session = response.json()["id"]
+    update_job(job_id, turbo_id=session)
+
+    seen, stage, last_stage, last_write, error_text, abc_text, audio_end = 0, None, None, 0, "", None, 0
+    started = time.time()
+    while True:
+        time.sleep(2)
+        touch()
+        page = requests.get(f"{ACE}/api/sessions/{session}/events", params={"since": seen}, timeout=30).json()
+        for event in page.get("events", []):
+            seen = max(seen, int(event.get("seq") or 0))
+            stage = ace.stage_of(event, stage)
+            if event.get("event") == "error":
+                error_text = event.get("message") or error_text
+            if event.get("event") == "abc_final":
+                abc_text = event.get("text")
+            if event.get("event") == "audio":
+                audio_end = max(audio_end, int(event.get("end") or 0))
+        record = table.get_item(Key={"id": job_id}, ProjectionExpression="cancel_requested").get("Item", {})
+        if record.get("cancel_requested"):
+            requests.post(f"{ACE}/api/sessions/{session}/stop", json={}, timeout=30)
+        status = page.get("status")
+        if status in ("complete", "stopped", "failed"):
+            break
+        if stage and (stage != last_stage or time.time() - last_write > 10):
+            message = STAGE_TEXT.get(stage, stage)
+            if audio_end:
+                message += f" ({audio_end / 48000:.0f} sn hazır)"
+            update_job(job_id, stage=stage, message=message)
+            last_stage, last_write = stage, time.time()
+
+    if status == "stopped" and record.get("cancel_requested"):
+        return {"status": "cancelled"}
+    if status != "complete":
+        raise RuntimeError(f"ACE-Music şarkıyı üretemedi: {error_text or status}. Tekrar deneyin"
+                           + (" ya da notayı kontrol edin." if score else "."))
+    flac, abc = work / "cover.flac", work / "score.abc"
+    response = requests.get(f"{ACE}/api/sessions/{session}/flac", timeout=300, stream=True)
+    if response.status_code != 200:
+        raise RuntimeError(f"ACE-Music sesi alınamadı ({response.status_code})")
+    with flac.open("wb") as handle:
+        for chunk in response.iter_content(1 << 20):
+            handle.write(chunk)
+    abc.write_text(abc_text or score or "", encoding="utf-8")
+    seconds = audio_end / 48000 if audio_end else None
+    return {"status": "succeeded", "flac": flac, "abc": abc if (abc_text or score) else None,
+            "audio_seconds": seconds, "timing": {"total": round(time.time() - started, 1)}}
+
 
 
 PREPARE_TIMEOUT = 120
@@ -379,7 +541,7 @@ def prepare_from_recording(job, work):
         update_job(job["id"], stage="preparing", message="Sözler melodiye yerleştiriliyor")
         abc_in, request = work / "transcript.abc", work / "prepare.json"
         s3.download_file(BUCKET, versions[-1]["key"], str(abc_in))
-        request.write_text(json.dumps({"lyrics": job["lyrics"], "style": job["style"]}), encoding="utf-8")
+        request.write_text(json.dumps({"lyrics": job["lyrics"], "style": job["style"], "model": model_of(job)}), encoding="utf-8")
         result = subprocess.run(["node", str(APP / "worker/prepare.js"), str(abc_in), str(request)],
                                 capture_output=True, text=True, timeout=PREPARE_TIMEOUT)
         if result.returncode != 0:
@@ -659,10 +821,12 @@ def queue_stems(job_id):
 
 
 def stop_turbo():
-    """Free the GPU for the separator; the work loop restarts YuE2 when the next cover is claimed."""
-    global turbo_up
-    turbo_up = False
+    """Free the GPU for the separator or SheetSage2: both song models leave it; the work loop starts
+    the one the next cover needs when it is claimed."""
+    global turbo_up, engine
+    turbo_up, engine = False, None
     subprocess.run(["systemctl", "stop", "yue2-serve.service"])
+    subprocess.run(["systemctl", "stop", "ace-serve.service"])
 
 
 def separate(source, out):
@@ -784,6 +948,7 @@ def work_loop():
                       ExpressionAttributeValues={":b": int(time.monotonic() - BOOT_STARTED)})
     touch()
     kinds = {}          # job id -> "transcribe" / "cover" / "stems" for the running work
+    models = {}         # job id -> "yue2" / "ace" for the running covers
     idle_minutes, idle_checked = IDLE_MINUTES, 0.0
     while True:
         if time.time() - idle_checked > 30:
@@ -817,8 +982,27 @@ def work_loop():
                     continue
                 if kind == "cover" and transcribe_waiting:
                     continue
-                if kind == "cover" and not turbo_up:
-                    start_turbo()
+                if kind == "cover":
+                    # One song model on the GPU at a time: a cover for the other one waits until the
+                    # running covers are done, then the models swap.
+                    model = model_of(job)
+                    if any(kinds.get(i) == "cover" and models.get(i) != model for i in list(active)):
+                        continue
+                    if engine != model:
+                        try:
+                            start_engine(model)
+                        except Exception as error:
+                            if model != "ace":
+                                raise
+                            # ACE-Music could not start (not installed, or it failed to load): its
+                            # covers fail with the reason, YuE2's go on.
+                            traceback.print_exc()
+                            claimed = claim(job)
+                            if claimed:
+                                update_job(job["id"], status="failed", stage="failed", message="Hata",
+                                           error=str(error)[:500], finished_at=now())
+                            continue
+                    models[job["id"]] = model
                 claimed = claim(job)
                 if claimed:
                     log("claimed", kind, job["id"])
@@ -848,6 +1032,7 @@ def power_off(message):
     set_state("stopping", message)
     log(message)
     subprocess.run(["systemctl", "stop", "yue2-serve.service"])
+    subprocess.run(["systemctl", "stop", "ace-serve.service"])
     subprocess.run(["systemctl", "poweroff"])
     time.sleep(300)
 

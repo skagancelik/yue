@@ -17,6 +17,7 @@ timeout 300 bash $APP/worker/setup-youtube.sh || true
 
 install -m 644 $APP/worker/yue-agent.service /etc/systemd/system/yue-agent.service
 install -m 644 $APP/worker/yue2-serve.service /etc/systemd/system/yue2-serve.service
+install -m 644 $APP/worker/ace-serve.service /etc/systemd/system/ace-serve.service
 systemctl daemon-reload
 systemctl enable yue-agent.service >/dev/null 2>&1 || true
 systemctl restart yue-agent.service

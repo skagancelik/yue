@@ -88,6 +88,11 @@ if ! bash $(dirname "$0")/setup-voice.sh; then
   echo "::warn:: Ses modeli kurulamadı; nota çıkarma yalnız SheetSage2 ile yapılır"
 fi
 
+# 7. ACE-Music V1 Flash, the second song model. Optional: without it only YuE2 makes songs.
+if ! bash $(dirname "$0")/setup-ace.sh; then
+  echo "::warn:: ACE-Music kurulamadı; YuE2 ile üretim etkilenmez"
+fi
+
 mkdir -p $YUE/data $YUE/work
 if [ ! -f $YUE/secret.env ]; then
   echo "YUE2_API_KEY=$(openssl rand -hex 32)" > $YUE/secret.env

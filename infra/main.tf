@@ -31,7 +31,7 @@ variable "gpu_instance_type" { default = "g6.xlarge" }
 # Tried in order when the primary type has no capacity.
 variable "gpu_fallback_types" { default = "g5.xlarge,g6.2xlarge,g5.2xlarge,g6e.xlarge" }
 variable "idle_minutes" { default = 5 }
-variable "root_volume_gb" { default = 45 }
+variable "root_volume_gb" { default = 80 }   # YuE2 + ACE-Music (program, environment, weights ~20 GB) + the rest
 variable "github_repo" { default = "https://github.com/skagancelik/yue.git" }
 variable "alert_email" { default = "skcelik@gmail.com" }
 variable "monthly_budget_usd" { default = 30 }
