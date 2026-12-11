@@ -929,6 +929,82 @@ def create_youtube_source(folder_id, body):
     return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
 
 
+# ---------------------------------------------------------------- YouTube account
+# The browser lists the user's own videos with the YouTube Data API (Google sign-in in the page, the
+# OAuth client id kept here). The API gives no media, so the GPU box downloads with yt-dlp, signed in
+# with the YouTube cookies the user uploads once: YouTube refuses AWS addresses without them.
+
+YOUTUBE_SETTINGS = "__youtube__"
+YOUTUBE_COOKIES = "private/youtube-cookies.txt"   # outside web/: never served by CloudFront
+GOOGLE_CLIENT_ID = re.compile(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com")
+SIGNED_IN_COOKIES = ("SAPISID", "__Secure-3PAPISID", "__Secure-1PSID", "__Secure-3PSID", "LOGIN_INFO", "SID")
+
+
+def youtube_settings():
+    item = table.get_item(Key={"id": YOUTUBE_SETTINGS}).get("Item") or {}
+    return {"client_id": item.get("client_id") or "", "cookies_at": item.get("cookies_at"),
+            "cookies_count": item.get("cookies_count"), "cookies_failed_at": item.get("cookies_failed_at"), "cookies_ok_at": item.get("cookies_ok_at")}
+
+
+def set_youtube_settings(fields, removes=()):
+    expression = ""
+    if fields:
+        expression = "SET " + ", ".join(f"#{k} = :{k}" for k in fields)
+    if removes:
+        expression += " REMOVE " + ", ".join(f"#{k}" for k in removes)
+    kwargs = {"ExpressionAttributeValues": {f":{k}": v for k, v in fields.items()}} if fields else {}
+    table.update_item(Key={"id": YOUTUBE_SETTINGS}, UpdateExpression=expression.strip(),
+                      ExpressionAttributeNames={f"#{k}": k for k in [*fields, *removes]}, **kwargs)
+
+
+def update_youtube_settings(body):
+    client_id = validate_text(body, "client_id", 200, required=False)
+    if client_id and not GOOGLE_CLIENT_ID.fullmatch(client_id):
+        raise HttpError(400, "Geçersiz OAuth istemci kimliği (…apps.googleusercontent.com ile biter)")
+    if client_id:
+        set_youtube_settings({"client_id": client_id})
+    else:
+        set_youtube_settings({}, ["client_id"])
+    return youtube_settings()
+
+
+def check_cookies(text):
+    """A cookies.txt in the Netscape format browsers' exporters write, with YouTube's sign-in cookies.
+    Only the youtube.com / google.com lines are kept. Returns (text, count)."""
+    if not isinstance(text, str) or not text.strip():
+        raise HttpError(400, "Çerez dosyası boş")
+    if len(text) > 200_000:
+        raise HttpError(400, "Çerez dosyası çok büyük (en fazla 200 KB)")
+    kept, names = [], set()
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 7:
+            continue
+        domain = fields[0].removeprefix("#HttpOnly_").lstrip(".").lower()
+        if domain.endswith("youtube.com") or domain.endswith("google.com"):
+            kept.append(line.strip("\r"))
+            names.add(fields[5])
+    if not kept:
+        raise HttpError(400, "Bu bir cookies.txt (Netscape biçimi) değil ya da içinde YouTube çerezi yok")
+    if not names & set(SIGNED_IN_COOKIES):
+        raise HttpError(400, "Çerezlerde YouTube oturumu yok; çerezleri YouTube'a giriş yapmışken dışa aktar")
+    return "# Netscape HTTP Cookie File\n" + "\n".join(kept) + "\n", len(kept)
+
+
+def save_youtube_cookies(body):
+    text, count = check_cookies(body.get("text"))
+    s3.put_object(Bucket=BUCKET, Key=YOUTUBE_COOKIES, Body=text.encode("utf-8"), ContentType="text/plain",
+                  ServerSideEncryption="AES256")
+    set_youtube_settings({"cookies_at": now(), "cookies_count": count}, ["cookies_failed_at", "cookies_ok_at"])
+    return youtube_settings()
+
+
+def delete_youtube_cookies():
+    s3.delete_object(Bucket=BUCKET, Key=YOUTUBE_COOKIES)
+    set_youtube_settings({}, ["cookies_at", "cookies_count", "cookies_failed_at", "cookies_ok_at"])
+    return youtube_settings()
+
+
 def delete_source(source_id):
     source = get_item(source_id, SOURCES, "Beste bulunamadı")
     if any(job.get("source_id") == source_id and job.get("status") in ("queued", "running") for job in all_items(OWNER)):
@@ -1162,6 +1238,10 @@ ROUTES = [
     ("DELETE", r"/api/folders/([0-9a-f]{32})", lambda e, m: delete_folder(m.group(1))),
     ("POST", r"/api/folders/([0-9a-f]{32})/sources", lambda e, m: create_source(m.group(1), parse_body(e))),
     ("POST", r"/api/folders/([0-9a-f]{32})/youtube", lambda e, m: create_youtube_source(m.group(1), parse_body(e))),
+    ("GET", r"/api/youtube", lambda e, m: youtube_settings()),
+    ("PATCH", r"/api/youtube", lambda e, m: update_youtube_settings(parse_body(e))),
+    ("PUT", r"/api/youtube/cookies", lambda e, m: save_youtube_cookies(parse_body(e))),
+    ("DELETE", r"/api/youtube/cookies", lambda e, m: delete_youtube_cookies()),
     ("PATCH", r"/api/sources/([0-9a-f]{32})", lambda e, m: update_source(m.group(1), parse_body(e))),
     ("DELETE", r"/api/sources/([0-9a-f]{32})", lambda e, m: delete_source(m.group(1))),
     ("PUT", r"/api/sources/([0-9a-f]{32})/score", lambda e, m: save_source_score(m.group(1), parse_body(e))),

@@ -377,7 +377,11 @@ function showYoutubeForm(on) {
   if (on) $("youtube-url").focus();
 }
 
-$("youtube-open").addEventListener("click", () => showYoutubeForm($("youtube-form").classList.contains("hidden")));
+$("youtube-open").addEventListener("click", () => {
+  const opening = $("youtube-form").classList.contains("hidden");
+  showYoutubeForm(opening);
+  if (opening) loadYoutubeSettings();
+});
 $("youtube-cancel").addEventListener("click", () => showYoutubeForm(false));
 $("youtube-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -389,8 +393,10 @@ $("youtube-form").addEventListener("submit", async (event) => {
   try {
     const result = await api(`/folders/${folder.id}/youtube`, {
       method: "POST",
-      body: JSON.stringify({ url: $("youtube-url").value.trim(), copyright: $("credit-create").checked, stop_gpu: $("stop-gpu").checked }),
+      body: JSON.stringify({ url: $("youtube-url").value.trim(), name: youtubePickedTitle || undefined,
+        copyright: $("credit-create").checked, stop_gpu: $("stop-gpu").checked }),
     });
+    youtubePickedTitle = "";
     sources = [result.source, ...sources.filter((s) => s.id !== result.source.id)];
     openWhenReady.add(result.source.id);
     keepOpenWhenReady();
@@ -405,6 +411,162 @@ $("youtube-form").addEventListener("submit", async (event) => {
     go.disabled = false;
   }
 });
+
+// The YouTube settings: the cookies the GPU box downloads with, and the Google OAuth client id the
+// "Videolarım" list signs in with. The list is read in this page straight from the YouTube Data API
+// (youtube.readonly): the token stays in the browser.
+let youtubeSettings = null, youtubeToken = null, youtubePickedTitle = "";
+
+function renderYoutubeSettings() {
+  const st = youtubeSettings || {};
+  const date = (t) => new Date(t * 1000).toLocaleDateString("tr-TR", { day: "numeric", month: "long" });
+  let state = "çerez yok";
+  if (st.cookies_at) state = st.cookies_failed_at && st.cookies_failed_at > (st.cookies_ok_at || 0)
+    ? `çerezler reddedildi (${date(st.cookies_failed_at)}), yenile` : `çerezler yüklü (${date(st.cookies_at)})`;
+  $("youtube-cookie-state").textContent = `· ${state}`;
+  $("youtube-cookies-delete").classList.toggle("hidden", !st.cookies_at);
+  if (document.activeElement !== $("youtube-client-id")) $("youtube-client-id").value = st.client_id || "";
+  $("youtube-mine").title = st.client_id ? "YouTube hesabına Google ile giriş yap, videolarını listele (liste dışı olanlar da)"
+    : "Önce YouTube ayarlarına Google OAuth istemci kimliğini yaz";
+  if (!st.cookies_at) $("youtube-settings").open = true;
+}
+
+async function loadYoutubeSettings() {
+  try { youtubeSettings = await api("/youtube"); renderYoutubeSettings(); } catch (error) { console.warn(error); }
+}
+
+$("youtube-cookies-pick").addEventListener("click", () => $("youtube-cookies-file").click());
+$("youtube-cookies-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  $("youtube-settings-msg").textContent = "";
+  try {
+    youtubeSettings = await api("/youtube/cookies", { method: "PUT", body: JSON.stringify({ text: await file.text() }) });
+    $("youtube-settings-msg").textContent = `${youtubeSettings.cookies_count} çerez kaydedildi.`;
+    renderYoutubeSettings();
+  } catch (error) { $("youtube-settings-msg").textContent = error.message; }
+});
+$("youtube-cookies-delete").addEventListener("click", async () => {
+  if (!confirm("YouTube çerezleri sunucudan silinsin mi? Sonra YouTube'dan indirme çalışmaz.")) return;
+  try { youtubeSettings = await api("/youtube/cookies", { method: "DELETE" }); renderYoutubeSettings(); }
+  catch (error) { $("youtube-settings-msg").textContent = error.message; }
+});
+$("youtube-client-save").addEventListener("click", async () => {
+  try {
+    youtubeSettings = await api("/youtube", { method: "PATCH", body: JSON.stringify({ client_id: $("youtube-client-id").value.trim() }) });
+    youtubeToken = null;
+    $("youtube-settings-msg").textContent = "Kaydedildi.";
+    renderYoutubeSettings();
+  } catch (error) { $("youtube-settings-msg").textContent = error.message; }
+});
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`) && window.google && google.accounts) return resolve();
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Google girişi yüklenemedi"));
+    document.head.append(script);
+  });
+}
+
+// An access token for youtube.readonly from Google Identity Services (a popup the first time).
+async function youtubeAccess() {
+  if (youtubeToken && youtubeToken.until > Date.now()) return youtubeToken.value;
+  if (!youtubeSettings) await loadYoutubeSettings();
+  if (!youtubeSettings || !youtubeSettings.client_id) {
+    $("youtube-settings").open = true;
+    throw new Error("Önce YouTube ayarlarına Google OAuth istemci kimliğini yaz");
+  }
+  await loadScript("https://accounts.google.com/gsi/client");
+  return new Promise((resolve, reject) => {
+    const client = google.accounts.oauth2.initTokenClient({
+      client_id: youtubeSettings.client_id,
+      scope: "https://www.googleapis.com/auth/youtube.readonly",
+      callback: (reply) => {
+        if (reply.error) return reject(new Error(`Google girişi: ${reply.error_description || reply.error}`));
+        youtubeToken = { value: reply.access_token, until: Date.now() + (Number(reply.expires_in) - 60) * 1000 };
+        resolve(youtubeToken.value);
+      },
+      error_callback: (problem) => reject(new Error(problem && problem.type === "popup_closed" ? "Google girişi kapatıldı" : "Google girişi açılamadı (açılır pencere engellenmiş olabilir)")),
+    });
+    client.requestAccessToken();
+  });
+}
+
+async function youtubeApi(path, params) {
+  const token = await youtubeAccess();
+  const response = await fetch(`https://www.googleapis.com/youtube/v3/${path}?${new URLSearchParams(params)}`,
+    { headers: { Authorization: `Bearer ${token}` } });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) youtubeToken = null;
+  if (!response.ok) throw new Error(`YouTube: ${(body.error && body.error.message) || response.status}`);
+  return body;
+}
+
+const PRIVACY_TEXT = { unlisted: "liste dışı", private: "gizli", public: "herkese açık" };
+let youtubeList = { uploads: null, next: null, items: [] };
+
+async function listYoutubeVideos(more) {
+  const box = $("youtube-videos");
+  const button = $("youtube-mine");
+  button.disabled = true;
+  $("youtube-error").textContent = "";
+  try {
+    if (!more || !youtubeList.uploads) {
+      const channels = await youtubeApi("channels", { part: "contentDetails", mine: "true" });
+      const channel = (channels.items || [])[0];
+      if (!channel) throw new Error("Bu Google hesabında YouTube kanalı yok");
+      youtubeList = { uploads: channel.contentDetails.relatedPlaylists.uploads, next: null, items: [] };
+    }
+    const page = await youtubeApi("playlistItems", { part: "snippet,status", playlistId: youtubeList.uploads, maxResults: "50",
+      ...(more && youtubeList.next ? { pageToken: youtubeList.next } : {}) });
+    youtubeList.items.push(...(page.items || []));
+    youtubeList.next = page.nextPageToken || null;
+    renderYoutubeVideos();
+  } catch (error) {
+    $("youtube-error").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderYoutubeVideos() {
+  const box = $("youtube-videos");
+  const rows = youtubeList.items.map((item) => {
+    const snip = item.snippet || {};
+    const id = snip.resourceId && snip.resourceId.videoId;
+    const row = el("button", "youtube-video");
+    row.type = "button";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = ((snip.thumbnails || {}).medium || (snip.thumbnails || {}).default || {}).url || "";
+    const privacy = (item.status || {}).privacyStatus;
+    const when = snip.publishedAt ? new Date(snip.publishedAt).toLocaleDateString("tr-TR", { day: "numeric", month: "short", year: "numeric" }) : "";
+    row.append(img, el("span", "yt-title", null, snip.title || id), el("span", "muted small", null, [when, PRIVACY_TEXT[privacy] || privacy].filter(Boolean).join(" · ")));
+    row.title = privacy === "private" ? "Gizli video: yalnız çerezler bu hesaptansa iner" : "Bu videonun sesini al ve notaya çıkar";
+    row.onclick = () => {
+      $("youtube-url").value = `https://youtu.be/${id}`;
+      youtubePickedTitle = (snip.title || "").slice(0, 200);
+      $("youtube-form").requestSubmit();
+    };
+    return row;
+  });
+  if (!rows.length) rows.push(el("p", "muted small", null, "Kanalında video yok."));
+  if (youtubeList.next) {
+    const more = el("button", "btn ghost small", null, "Daha fazla");
+    more.type = "button";
+    more.onclick = () => listYoutubeVideos(true);
+    rows.push(more);
+  }
+  box.replaceChildren(...rows);
+  box.classList.remove("hidden");
+}
+
+$("youtube-mine").addEventListener("click", () => listYoutubeVideos(false));
 
 // A YouTube import of this session whose melody is out: open its first design in the timeline once.
 function openReadyImports() {
@@ -932,7 +1094,7 @@ async function prepareDesign(design, style, lyrics = "", instrumental = instrume
     melisma = design.lyrics_layout.melisma || null;
   } else lyrics = lyrics || design.lyrics || "";
   // An instrumental plays the notes as written: no syllables to fit them to.
-  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : {} });
+  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : { phraseLines: chosenModel() !== "ace" } });
   return Arrange.forModel(instrumental ? Arrange.instrumentalVersion(compiled) : compiled, chosenModel());
 }
 

@@ -376,18 +376,33 @@ const Arrange = (() => {
   };
 
   // The lyrics YuE2 reads: the syllables of every sung section under its tag, in the score's
-  // order, with the words and punctuation as written. A line is one sung phrase (the notes between
-  // two breaths, Align.phrases): YuE2 learned lyric lines that start where the singer starts again,
-  // so a line break written in the middle of a phrase, or two phrases on one written line, would
-  // tell it the wrong place. phraseOf: the phrase of every syllable (null = as written).
+  // order, with the words and punctuation as written. A line is a line as written: the singer wrote
+  // them as sung. A written line sung in two phrases (a breath between words, a rest of an eighth or
+  // more) is cut there too, when both halves keep at least MIN_LINE syllables: YuE2 learned lyric
+  // lines that start where the singer starts again. Shorter pieces ("hiç", "ki") stay on their line;
+  // a recording's every short breath would otherwise shred the words. phraseOf: the phrase of every
+  // syllable (null = as written).
+  const MIN_LINE = 4;
   function songLyrics(lyrics, sylls, of, sections, phraseOf = null) {
     const parts = sections.map(() => null);
+    const written = sylls.map((syl, g) => g === 0 || of[g] !== of[g - 1] || lyrics.slice(sylls[g - 1].to, syl.from).includes("\n"));
+    const cut = new Array(sylls.length).fill(false);
+    if (phraseOf) {
+      for (let a = 0; a < sylls.length;) {
+        let b = a + 1;
+        while (b < sylls.length && !written[b]) b++;
+        let from = a;
+        for (let g = a + 1; g < b; g++) {
+          if (phraseOf[g] !== phraseOf[g - 1] && !sylls[g - 1].joined && g - from >= MIN_LINE && b - g >= MIN_LINE) { cut[g] = true; from = g; }
+        }
+        a = b;
+      }
+    }
     sylls.forEach((syl, g) => {
       const k = of[g];
       if (parts[k] == null) { parts[k] = syl.text; return; }
       const gap = lyrics.slice(sylls[g - 1].to, syl.from);
-      // A breath inside a word does not break it.
-      const breath = phraseOf ? phraseOf[g] !== phraseOf[g - 1] && !sylls[g - 1].joined : gap.includes("\n");
+      const breath = written[g] || cut[g];
       // "be-ni" written to place syllables is the word "beni".
       const text = gap === "-" ? "" : gap.replace(/\[[^\]\n]*\]/g, " ").replace(/[-_*~|%\\]/g, " ").replace(/\s*\n\s*/g, " ").replace(/\s+/g, " ");
       parts[k] += (breath ? text.trim() + "\n" : text) + syl.text;
@@ -458,6 +473,11 @@ const Arrange = (() => {
       report.push({ kind: "ok", text: `Notadaki ${had} akor gidiyor: YuE2 eşliği şarkının bu akorlarına göre çalacak (mod: full).` });
     }
     const cot = had && chords ? "full" : "melody";
+    const tempo = styleTempo(model, style);
+    if (tempo) {
+      model = tempo.model;
+      report.push({ kind: "ok", text: tempo.text });
+    }
     const grid = ScoreModel.gridCheck(model);
     if (grid.notes && grid.offGrid / grid.notes > 0.2) {
       report.push({ kind: "warn", text: `Vokal notalarının ${grid.offGrid}/${grid.notes} tanesi vuruş dışında başlıyor; YuE2 melodiyi kaymış, aksak duyar. Zaman çizgisinde "Notaları hizala" ile düzelt.` });
@@ -587,9 +607,14 @@ const Arrange = (() => {
     return { model, named };
   }
 
-  function fromRecording({ abc, lyrics, style = "", tracks = [] }) {
+  // frames (optional): Voicing.frames of the recording, to tell its hummed stretches from its words.
+  function fromRecording({ abc, lyrics, style = "", tracks = [], frames = null, model: songModel = "yue2" }) {
     const notes = [];
     let model = ScoreModel.parse(abc);
+    let hummed = null;
+    if (frames && typeof Voicing !== "undefined") {
+      try { hummed = Voicing.hummedNotes(frames, Timeline.fromModel(model)); } catch (error) { hummed = null; }
+    }
     const grid = ScoreModel.gridCheck(model);
     if (grid.notes && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges)) {
       const tidied = ScoreModel.tidy(model);
@@ -598,17 +623,58 @@ const Arrange = (() => {
       notes.push({ kind: "ok", text: `Melodi vuruşa hizalandı: vuruş dışında başlayan vokal notası ${grid.offGrid}/${grid.notes} → ${after.offGrid}${tidied.fixed ? `, ${tidied.fixed} farklı ölçü düzeltildi` : ""}.` });
     }
     let tl = Timeline.fromModel(model);
+    // Tidying keeps every note in its order: the hummed flags go by note number.
+    const count = new Set(tl.vocal.map((n) => n.number)).size;
+    if (hummed && hummed.length !== count) hummed = null;
     const sylls = LyricsLayout.allSyllables(lyrics);
-    const map = Align.autoAlign(tl, lyrics);
+    const map = Align.autoAlign(tl, lyrics, { hummed });
+    if (hummed && sylls.length) {
+      // The hummed bars left without words: what the recording told apart.
+      const worded = new Set(map.filter((n) => n != null));
+      const wordedBars = new Set(tl.vocal.filter((n) => worded.has(n.number)).map((n) => n.bar));
+      const bars = [...new Set(tl.vocal.filter((n) => hummed[n.number] && !wordedBars.has(n.bar)).map((n) => n.bar))].sort((a, b) => a - b);
+      if (bars.length) notes.push({ kind: "ok", text: `Kayıtta sözsüz mırıldandığın ölçüler (ünsüz sesi yok): ${spans(bars)}. Oraya söz konmadı.` });
+    }
     if (sylls.length) {
       const named = nameSections(model, tl, lyrics, map);
       model = named.model;
       const placed = map.filter((n) => n != null).length;
       notes.push({ kind: placed === sylls.length ? "ok" : "warn", text: `Sözün ${placed}/${sylls.length} hecesi kayıttaki melodiye otomatik yerleşti${named.named ? `; bölümler söz etiketlerine göre adlandırıldı (${named.named})` : ""}.` });
     }
-    const compiled = compile({ abc: ScoreModel.serialize(model).text, lyrics, map, tracks, style, chords: false });
+    // ACE-Music gets the lines as written (it places words itself; a line cut at a breath only confuses it).
+    const compiled = compile({ abc: ScoreModel.serialize(model).text, lyrics, map, tracks, style, chords: false, options: { phraseLines: songModel !== "ace" } });
     compiled.report = [...notes, ...compiled.report.filter((r) => !/kayıtlı hece yerleşimi yok/.test(r.text))];
     return compiled;
+  }
+
+  // The tempo written in the style ("72 BPM") is the song's: a score read from a recording often has
+  // another (125 where the singer felt 72, sung freely without a click). The score's Q: is set to
+  // the style's BPM, or to twice or half of it when the notes are written that way (eighths of a
+  // 72 BPM ballad written as quarters at 144), so the notes keep their lengths and the song its
+  // feel. Both models read the tempo from the score. Returns { model, text } or null.
+  function styleTempo(model, style) {
+    const asked = (style || "").match(/(\d{2,3}(?:[.,]\d+)?)\s*bpm\b/i);
+    const q = model.header.findIndex((l) => /^Q:\s*1\/4\s*=\s*\d/.test(l));
+    if (!asked || q < 0) return null;
+    const want = Number(asked[1].replace(",", "."));
+    const has = Number(model.header[q].split("=")[1]);
+    if (!(want >= 30 && want <= 250) || !has) return null;
+    const target = [want, want * 2, want / 2].reduce((a, b) => (Math.abs(Math.log(b / has)) < Math.abs(Math.log(a / has)) ? b : a));
+    if (Math.abs(target - has) / has < 0.03) return null;
+    const bpm = Math.round(target);
+    const header = model.header.map((l, i) => (i === q ? `Q:1/4=${bpm}` : l));
+    const how = bpm === Math.round(want) ? "" : bpm > want ? ` (nota yarım vuruşla yazılmış: ${bpm} = ${Math.round(want)} BPM hissi)` : ` (nota çift vuruşla yazılmış: ${bpm} = ${Math.round(want)} BPM hissi)`;
+    return { model: { ...model, header }, text: `Notanın temposu stile göre ayarlandı: ${has} → ${bpm}${how}. Stilde yazdığın ${Math.round(want)} BPM esas.` };
+  }
+
+  // Bar indices as "3–9, 26–33" (1-based).
+  function spans(bars) {
+    const out = [];
+    for (const b of bars) {
+      const last = out[out.length - 1];
+      if (last && b === last[1] + 1) last[1] = b; else out.push([b, b]);
+    }
+    return out.map(([a, b]) => (a === b ? `${a + 1}` : `${a + 1}–${b + 1}`)).join(", ");
   }
 
   // An instrumental version of a compiled request: no words are sent, the melody the lyrics would

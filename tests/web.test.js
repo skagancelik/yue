@@ -5,6 +5,7 @@ global.ScoreModel = require("../web/score-model.js");
 global.LyricsLayout = require("../web/lyrics-layout.js");
 global.Timeline = require("../web/timeline.js");
 global.Align = require("../web/align.js");
+global.Voicing = require("../web/voicing.js");
 global.Arrange = require("../web/arrange.js");
 const Midi = require("../web/midi.js");
 
@@ -137,9 +138,9 @@ test("compile groups the lyrics by where they are sung: line breaks and untagged
   assert.strictEqual(sylls.length, 14);
   const map = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, null, 18, 19];
   const out = Arrange.compile({ abc: ABC, lyrics, map, tracks: [], style: "pop" });
-  // One line per sung phrase (a rest of an eighth or more ends one), not as the lines were typed;
-  // "be-ni" written to place syllables goes as the word "beni".
-  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\ngel gör beni aşkın ne\nyaptı bil mezsin\n\n[Chorus]\nsev dim\n\n[Outro]");
+  // Lines as typed: the breath after "ne" would leave "yaptı bil" (3 syllables) alone, so the line
+  // is not cut there; "be-ni" written to place syllables goes as the word "beni".
+  assert.strictEqual(out.lyrics, "[Intro]\n\n[Verse]\ngel gör beni aşkın ne yaptı bil\nmezsin\n\n[Chorus]\nsev dim\n\n[Outro]");
   // A score without section names: the sung bars are a verse, the bars around them intro and outro.
   const bare = ABC.replace(/^% \w+\n/gm, "");
   const plain = Arrange.compile({ abc: bare, lyrics, map: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18], tracks: [], style: "pop" });
@@ -332,7 +333,7 @@ test("autoAlign lets a breath fall between words, not inside one", () => {
   assert.deepStrictEqual(map, [0, 1, 2, 3, 4, 5]);
 });
 
-test("compile writes one syllable per note: a shared note split, a hum the instrument cannot take silenced, lines per phrase", () => {
+test("compile writes one syllable per note: a shared note split, a hum the instrument cannot take silenced, lines as typed", () => {
   // Verse: one line of 5 syllables on 4 notes (the long last one shared), then a hum over a busy Ins.
   const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8g8|z8c8d8e8|z8f8e8d8|g8a8b8c'8|\nV: Ins\nZ3|C8D8E8F8|\n";
   // Typed in two lines; sung in three phrases, "re" and "sin" on one note.
@@ -342,8 +343,8 @@ test("compile writes one syllable per note: a shared note split, a hum the instr
   const model = ScoreModel.parse(out.abc);
   // The shared g8 went to "re" and "sin": g4 g4.
   assert.strictEqual(model.bars[0].vocal, "c8d8e8g4g4");
-  // One line per sung phrase, not as the lines were typed.
-  assert.strictEqual(out.lyrics, "[Verse]\nGel gö re sin\nbak bak sev\nda lar");
+  // Lines as typed: the breaths inside the second line would cut off pieces under four syllables.
+  assert.strictEqual(out.lyrics, "[Verse]\nGel gö re\nsin bak bak sev da lar");
   // "lar" is held over up to three notes within a bar; the hum after that, while Ins plays, is
   // rests, not notes YuE2 would put words on.
   assert.strictEqual(model.bars[3].vocal, "g8a8z16");
@@ -730,6 +731,87 @@ test("forModel: ACE-Music gets the same score, no language at the head of its st
   // An instrumental goes with its section tags only: ACE-Music reads that as [Instrumental].
   const inst = Arrange.forModel(Arrange.instrumentalVersion(yue), "ace");
   assert.ok(/^Instrumental, no vocals/.test(inst.style) && inst.lyrics.split("\n").every((l) => !l || /^\[.*\]$/.test(l)));
+});
+
+test("a written line is cut at a breath only when both halves keep four syllables", () => {
+  // One typed line of eight syllables, sung as two phrases of four.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=90\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8f8|z8g8a8b8|\nV: Ins\nZ2|\n";
+  const lyrics = "[Verse]\nbu ge ce sen bi zim ol dun";
+  const out = Arrange.compile({ abc, lyrics, map: [0, 1, 2, 3, 4, 5, 6, 7], tracks: [], style: "pop" });
+  assert.strictEqual(out.lyrics, "[Verse]\nbu ge ce sen\nbi zim ol dun");
+  // For ACE-Music the line goes as typed.
+  const ace = Arrange.compile({ abc, lyrics, map: [0, 1, 2, 3, 4, 5, 6, 7], tracks: [], style: "pop", options: { phraseLines: false } });
+  assert.strictEqual(ace.lyrics, "[Verse]\nbu ge ce sen bi zim ol dun");
+});
+
+test("the style's BPM sets the score's tempo, keeping a half-time score half-time", () => {
+  const abc = ABC.replace("Q:1/4=96", "Q:1/4=125");
+  const lyrics = "[Verse]\nsev dim";
+  const tempoOf = (out) => out.abc.match(/^Q:(.*)$/m)[1];
+  // A 72 BPM ballad written in quarters at 125: 144 is the same feel, written the same way.
+  const slow = Arrange.compile({ abc, lyrics, map: [2, 3], tracks: [], style: "slow ballad, 72 BPM" });
+  assert.strictEqual(tempoOf(slow), "1/4=144");
+  assert.ok(slow.report.some((r) => /125 → 144/.test(r.text)));
+  assert.strictEqual(tempoOf(Arrange.compile({ abc, lyrics, map: [2, 3], tracks: [], style: "pop, 118 BPM" })), "1/4=118");
+  // Close enough, or no BPM in the style: the score's own tempo stays.
+  assert.strictEqual(tempoOf(Arrange.compile({ abc, lyrics, map: [2, 3], tracks: [], style: "pop, 124 bpm" })), "1/4=125");
+  assert.strictEqual(tempoOf(Arrange.compile({ abc, lyrics, map: [2, 3], tracks: [], style: "pop" })), "1/4=125");
+});
+
+// A recording made up, in steps of `step` seconds: a voice at the given pitch, with a hiss (noise)
+// burst in the steps marked "w" (words) and none in those marked "h" (hummed), "-" silent. 16 kHz.
+function fakeRecording(plan, midi, step) {
+  const rate = 16000, per = Math.round(step * rate), out = new Float32Array(plan.length * per);
+  let seed = 7;
+  const noise = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
+  for (let s = 0; s < plan.length; s++) {
+    if (plan[s] === "-") continue;
+    const f = 440 * 2 ** ((midi[s] - 69) / 12);
+    for (let i = 0; i < per; i++) {
+      const k = s * per + i, t = k / rate;
+      out[k] = 0.3 * Math.sin(2 * Math.PI * f * t) + 0.1 * Math.sin(4 * Math.PI * f * t);
+      // A consonant: 60 ms of noise at the start of every step, the voice stopped under it.
+      if (plan[s] === "w" && i < 960) out[k] = 0.6 * noise();
+    }
+  }
+  return { samples: out, rate };
+}
+
+test("Voicing hears hummed stretches apart from words, on a score whose seconds drift", () => {
+  // 8 bars of 2 seconds (120 BPM, 4/4) of quarter notes climbing and falling; bars 3–6 hummed.
+  const pitches = [60, 64, 62, 67, 65, 69, 59, 62];
+  const bars = pitches.map((p) => [p, p + 2, p + 4, p + 1]);
+  const name = (m) => ["C", "^C", "D", "^D", "E", "F", "^F", "G", "^G", "A", "^A", "B"][m % 12] + (m >= 72 ? "'" : "");
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=120\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\n"
+    + bars.map((b) => b.map((m) => name(m) + "8").join("")).join("|") + "|\nV: Ins\nZ8|\n";
+  const tl = Timeline.fromModel(ScoreModel.parse(abc));
+  assert.strictEqual(tl.vocal.length, 32);
+  // The recording starts half a second later and runs 2% slower than the score says.
+  const plan = [], midi = [], step = 0.1, scale = 1.02, offset = 0.5;
+  for (let s = 0; s < 180; s++) {
+    const t = (s * step + step / 2 - offset) / scale, q = Math.floor(t / 0.5), bar = Math.floor(q / 4);
+    plan.push(t < 0 || bar > 7 ? "-" : bar >= 2 && bar <= 5 ? "h" : (s % 4 === 0 ? "w" : "h"));
+    midi.push(bars[Math.max(0, Math.min(7, bar))][Math.max(0, q) % 4]);
+  }
+  const { samples, rate } = fakeRecording(plan, midi, step);
+  const frames = Voicing.frames(samples, rate);
+  const fit = Voicing.fit(frames, tl);
+  assert.ok(fit && Math.abs(fit.scale - scale) < 0.01 && Math.abs(fit.offset - offset) < 0.1, JSON.stringify(fit));
+  const hummed = Voicing.hummedNotes(frames, tl);
+  const byBar = [0, 1, 2, 3, 4, 5, 6, 7].map((b) => tl.vocal.filter((n) => n.bar === b).every((n) => hummed[n.number]));
+  assert.deepStrictEqual(byBar, [false, false, true, true, true, true, false, false]);
+});
+
+test("autoAlign leaves the hummed phrases out, unless a line has no hissing letters", () => {
+  // Six one-bar phrases; the recording hums the third and fourth.
+  const abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=120\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% verse\nV: Vocal\nc8d8e8z8|c8d8e8z8|c8d8e8z8|c8d8e8z8|c8d8e8z8|c8d8e8z8|\nV: Ins\nZ6|\n";
+  const tl = Timeline.fromModel(ScoreModel.parse(abc));
+  const hummed = tl.vocal.map((n) => n.bar === 2 || n.bar === 3);
+  const lyrics = "[Verse]\nses siz se\nsus kaç sat\n\n[Chorus]\nsis tes küs\nset sek sıç";
+  const barOf = (map) => map.filter((_, g) => g % 3 === 0).map((n) => tl.vocal[n].bar);
+  assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics, { hummed })), [0, 1, 4, 5]);
+  // Without the recording the lines fill the phrases in order.
+  assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics)), [0, 1, 2, 3]);
 });
 
 let failed = 0;
