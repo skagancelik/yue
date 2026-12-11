@@ -932,7 +932,7 @@ async function prepareDesign(design, style, lyrics = "", instrumental = instrume
     melisma = design.lyrics_layout.melisma || null;
   } else lyrics = lyrics || design.lyrics || "";
   // An instrumental plays the notes as written: no syllables to fit them to.
-  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : {} });
+  const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : { phraseLines: chosenModel() !== "ace" } });
   return Arrange.forModel(instrumental ? Arrange.instrumentalVersion(compiled) : compiled, chosenModel());
 }
 

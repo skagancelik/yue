@@ -541,7 +541,18 @@ def prepare_from_recording(job, work):
         update_job(job["id"], stage="preparing", message="Sözler melodiye yerleştiriliyor")
         abc_in, request = work / "transcript.abc", work / "prepare.json"
         s3.download_file(BUCKET, versions[-1]["key"], str(abc_in))
-        request.write_text(json.dumps({"lyrics": job["lyrics"], "style": job["style"], "model": model_of(job)}), encoding="utf-8")
+        payload = {"lyrics": job["lyrics"], "style": job["style"], "model": model_of(job)}
+        # The recording itself, for telling hummed parts from sung words (web/voicing.js): raw
+        # 16 kHz mono float samples. Without it the lyrics are placed by the notes alone.
+        try:
+            audio, raw = work / ("source" + Path(source["key"]).suffix), work / "source.f32"
+            s3.download_file(BUCKET, source["key"], str(audio))
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(audio), "-ac", "1", "-ar", "16000", "-f", "f32le", str(raw)],
+                           check=True, timeout=120)
+            payload.update(audio=str(raw), rate=16000)
+        except Exception as error:
+            log("prepare: recording not read for hums:", error)
+        request.write_text(json.dumps(payload), encoding="utf-8")
         result = subprocess.run(["node", str(APP / "worker/prepare.js"), str(abc_in), str(request)],
                                 capture_output=True, text=True, timeout=PREPARE_TIMEOUT)
         if result.returncode != 0:
