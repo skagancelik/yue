@@ -52,3 +52,21 @@ for broken in ["", "hello", line(".youtube.com", "PREF"), line(".example.com", "
         continue
     raise AssertionError(f"accepted: {broken[:60]}")
 print("youtube cookies: kept 3 of 4 lines, 5 broken files refused")
+
+# The Google archive links the browser hands over: only https links on Google's storage hosts.
+store = {"s": {"id": "s", "owner": handler.SOURCES, "portability_job": "job1", "key": "sources/s.m4a"}}
+calls = []
+handler.table = types.SimpleNamespace(get_item=lambda Key: {"Item": store.get(Key["id"])},
+                                      update_item=lambda **k: calls.append(k), put_item=lambda **k: calls.append(k))
+handler.public_source = lambda source: source
+handler.ensure_gpu = lambda quick=False: "pending"
+for urls in [[], ["http://storage.googleapis.com/a"], ["https://evil.com/a"], ["https://storage.googleapis.com.evil.com/a"], "x"]:
+    try:
+        handler.portability_ready("s", {"urls": urls})
+    except handler.HttpError:
+        continue
+    raise AssertionError(f"accepted: {urls}")
+handler.portability_ready("s", {"urls": ["https://storage.googleapis.com/bucket/a.zip?X-Goog-Signature=1",
+                                          "https://takeout-download.usercontent.google.com/x"]})
+assert any("portability_urls" in c.get("UpdateExpression", "") for c in calls), calls
+print("portability links: 5 refused, Google storage accepted")

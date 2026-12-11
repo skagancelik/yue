@@ -656,6 +656,9 @@ def public_source(source):
     out["url"] = None if out["importing"] else presign_get(source["key"])
     if source.get("youtube_id"):
         out["youtube_url"] = f"https://youtu.be/{source['youtube_id']}"
+    if source.get("portability_job") and out["importing"]:
+        out["portability_job"] = source["portability_job"]
+        out["portability_waiting"] = not source.get("portability_urls")
     out["score_edited"] = bool(source.get("score_key"))
     out["score_updated_at"] = source.get("score_updated_at")
     if source.get("score_key"):
@@ -923,10 +926,53 @@ def create_youtube_source(folder_id, body):
         source["name_from_youtube"] = True
     if validate_flag(body, "copyright", default=False):
         source["copyright"] = True
+    stop_after = validate_flag(body, "stop_gpu", default=False)
+    job = validate_text(body, "portability_job", 200, required=False)
+    if job:
+        # Google Data Portability: the browser asked Google for an archive of the user's videos and
+        # waits for it; the sound is taken from the archive once its links come (portability_ready).
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", job):
+            raise HttpError(400, "Geçersiz arşiv işi")
+        source.update(portability_job=job, transcribe_status="running",
+                      transcribe_message="Google arşivi hazırlıyor (birkaç dakika sürebilir)")
+        if stop_after:
+            source["stop_after"] = True
+        table.put_item(Item=source)
+        return {"source": public_source(source), "gpu": describe_gpu()["state"]}
     table.put_item(Item=source)
-    create_transcription(source_id, validate_flag(body, "stop_gpu", default=False))
+    create_transcription(source_id, stop_after)
     gpu_state = ensure_gpu(quick=True)
     return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
+
+
+PORTABILITY_HOSTS = (".googleapis.com", ".googleusercontent.com", ".usercontent.google.com")
+
+
+def portability_ready(source_id, body):
+    """The Google archive of a YouTube import is ready: its signed links go to the GPU box, which takes
+    the video's sound from it and extracts the melody. Or it failed: say why on the source."""
+    source = get_item(source_id, SOURCES, "Beste bulunamadı")
+    if not source.get("portability_job"):
+        raise HttpError(400, "Bu kayıt Google arşivini beklemiyor")
+    failed = validate_text(body, "failed", 500, required=False)
+    if failed:
+        table.update_item(Key={"id": source_id}, UpdateExpression="SET transcribe_status = :f, transcribe_error = :e",
+                          ExpressionAttributeValues={":f": "failed", ":e": failed})
+        return public_source(get_item(source_id, SOURCES, "Beste bulunamadı"))
+    urls = body.get("urls")
+    if not isinstance(urls, list) or not 0 < len(urls) <= 50:
+        raise HttpError(400, "Arşiv bağlantıları geçersiz")
+    for url in urls:
+        parsed = urllib.parse.urlparse(url if isinstance(url, str) else "")
+        if parsed.scheme != "https" or not (parsed.hostname or "").endswith(PORTABILITY_HOSTS) or len(url) > 8000:
+            raise HttpError(400, "Arşiv bağlantısı Google'a ait değil")
+    if source.get("transcribe_status") in ("queued",) and source.get("portability_urls"):
+        return public_source(source)
+    table.update_item(Key={"id": source_id}, UpdateExpression="SET portability_urls = :u REMOVE transcribe_error",
+                      ExpressionAttributeValues={":u": urls})
+    create_transcription(source_id, bool(source.get("stop_after")))
+    ensure_gpu(quick=True)
+    return public_source(get_item(source_id, SOURCES, "Beste bulunamadı"))
 
 
 # ---------------------------------------------------------------- YouTube account
@@ -1238,6 +1284,7 @@ ROUTES = [
     ("DELETE", r"/api/folders/([0-9a-f]{32})", lambda e, m: delete_folder(m.group(1))),
     ("POST", r"/api/folders/([0-9a-f]{32})/sources", lambda e, m: create_source(m.group(1), parse_body(e))),
     ("POST", r"/api/folders/([0-9a-f]{32})/youtube", lambda e, m: create_youtube_source(m.group(1), parse_body(e))),
+    ("PUT", r"/api/sources/([0-9a-f]{32})/portability", lambda e, m: portability_ready(m.group(1), parse_body(e))),
     ("GET", r"/api/youtube", lambda e, m: youtube_settings()),
     ("PATCH", r"/api/youtube", lambda e, m: update_youtube_settings(parse_body(e))),
     ("PUT", r"/api/youtube/cookies", lambda e, m: save_youtube_cookies(parse_body(e))),

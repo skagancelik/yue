@@ -574,3 +574,4 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 #variants { width: 100%; }
 .model-row { margin-top: 0; }
 .model-row select { width: 100%; }
+.source-busy.link { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }

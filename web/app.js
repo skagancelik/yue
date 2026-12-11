@@ -428,7 +428,7 @@ function renderYoutubeSettings() {
   if (document.activeElement !== $("youtube-client-id")) $("youtube-client-id").value = st.client_id || "";
   $("youtube-mine").title = st.client_id ? "YouTube hesabına Google ile giriş yap, videolarını listele (liste dışı olanlar da)"
     : "Önce YouTube ayarlarına Google OAuth istemci kimliğini yaz";
-  if (!st.cookies_at) $("youtube-settings").open = true;
+  if (!st.client_id) $("youtube-settings").open = true;
 }
 
 async function loadYoutubeSettings() {
@@ -547,12 +547,8 @@ function renderYoutubeVideos() {
     const privacy = (item.status || {}).privacyStatus;
     const when = snip.publishedAt ? new Date(snip.publishedAt).toLocaleDateString("tr-TR", { day: "numeric", month: "short", year: "numeric" }) : "";
     row.append(img, el("span", "yt-title", null, snip.title || id), el("span", "muted small", null, [when, PRIVACY_TEXT[privacy] || privacy].filter(Boolean).join(" · ")));
-    row.title = privacy === "private" ? "Gizli video: yalnız çerezler bu hesaptansa iner" : "Bu videonun sesini al ve notaya çıkar";
-    row.onclick = () => {
-      $("youtube-url").value = `https://youtu.be/${id}`;
-      youtubePickedTitle = (snip.title || "").slice(0, 200);
-      $("youtube-form").requestSubmit();
-    };
+    row.title = privacy === "private" ? "Gizli video: Google arşivi gizli videoları vermez; liste dışı yap" : "Google'dan resmi yolla al (Data Portability), sesini notaya çıkar";
+    row.onclick = () => importViaGoogle(snip, id, privacy);
     return row;
   });
   if (!rows.length) rows.push(el("p", "muted small", null, "Kanalında video yok."));
@@ -567,6 +563,108 @@ function renderYoutubeVideos() {
 }
 
 $("youtube-mine").addEventListener("click", () => listYoutubeVideos(false));
+
+// The video itself comes through Google Data Portability (the official "take your data elsewhere"
+// API): Google prepares an archive of the user's videos around the video's upload time, which can
+// take minutes; this page asks for it, follows it and hands its signed links to the GPU box. The
+// consent is one-time, for this archive only.
+const PORTABILITY_RESOURCES = ["youtube.unlisted_videos", "youtube.public_videos"];
+let portabilityToken = null;
+const portabilityChecked = new Map();   // archive job -> when this page last asked Google
+
+async function portabilityAccess() {
+  if (portabilityToken && portabilityToken.until > Date.now()) return portabilityToken.value;
+  if (!youtubeSettings) await loadYoutubeSettings();
+  if (!youtubeSettings || !youtubeSettings.client_id) throw new Error("Önce YouTube ayarlarına Google OAuth istemci kimliğini yaz");
+  await loadScript("https://accounts.google.com/gsi/client");
+  return new Promise((resolve, reject) => {
+    google.accounts.oauth2.initTokenClient({
+      client_id: youtubeSettings.client_id,
+      scope: PORTABILITY_RESOURCES.map((r) => `https://www.googleapis.com/auth/dataportability.${r}`).join(" "),
+      callback: (reply) => {
+        if (reply.error) return reject(new Error(`Google izni: ${reply.error_description || reply.error}`));
+        portabilityToken = { value: reply.access_token, until: Date.now() + (Number(reply.expires_in) - 60) * 1000 };
+        resolve(portabilityToken.value);
+      },
+      error_callback: (problem) => reject(new Error(problem && problem.type === "popup_closed" ? "Google izni kapatıldı" : "Google izni açılamadı (açılır pencere engellenmiş olabilir)")),
+    }).requestAccessToken();
+  });
+}
+
+async function portabilityApi(path, options = {}) {
+  const token = await portabilityAccess();
+  const response = await fetch(`https://dataportability.googleapis.com/v1/${path}`, {
+    ...options, headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) portabilityToken = null;
+  if (!response.ok) {
+    const error = new Error(`Google: ${(body.error && body.error.message) || response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+async function importViaGoogle(snip, id, privacy) {
+  const folder = currentFolder();
+  if (!folder) return;
+  $("youtube-error").textContent = "";
+  if (privacy === "private") { $("youtube-error").textContent = "Gizli videolar Google arşiviyle gelmiyor; videoyu liste dışı (unlisted) yap."; return; }
+  try {
+    // Only the hours around the upload, so the archive holds this video (and few others).
+    const at = Date.parse(snip.publishedAt || "");
+    const span = Number.isFinite(at) ? { startTime: new Date(at - 6 * 3600e3).toISOString(),
+      endTime: new Date(Math.min(Date.now(), at + 6 * 3600e3)).toISOString() } : {};
+    let job;
+    try {
+      job = await portabilityApi("portabilityArchive:initiate", { method: "POST", body: JSON.stringify({ resources: PORTABILITY_RESOURCES, ...span }) });
+    } catch (error) {
+      if (error.status !== 400 || !span.startTime) throw error;
+      job = await portabilityApi("portabilityArchive:initiate", { method: "POST", body: JSON.stringify({ resources: PORTABILITY_RESOURCES }) });
+    }
+    const result = await api(`/folders/${folder.id}/youtube`, {
+      method: "POST",
+      body: JSON.stringify({ url: `https://youtu.be/${id}`, name: (snip.title || "").slice(0, 200) || undefined,
+        portability_job: job.archiveJobId, copyright: $("credit-create").checked, stop_gpu: $("stop-gpu").checked }),
+    });
+    sources = [result.source, ...sources.filter((s) => s.id !== result.source.id)];
+    openWhenReady.add(result.source.id);
+    keepOpenWhenReady();
+    showYoutubeForm(false);
+    $("youtube-videos").classList.add("hidden");
+    renderSources();
+    refresh();
+  } catch (error) {
+    $("youtube-error").textContent = error.message;
+  }
+}
+
+// Follow the archives this page asked for; when one is ready, its links go to the studio.
+async function followPortability(item, force) {
+  const job = item.portability_job;
+  if (!force && (!portabilityToken || portabilityToken.until < Date.now())) return;
+  if (!force && Date.now() - (portabilityChecked.get(job) || 0) < 15000) return;
+  portabilityChecked.set(job, Date.now());
+  try {
+    const state = await portabilityApi(`archiveJobs/${encodeURIComponent(job)}/portabilityArchiveState`);
+    let body = null;
+    if (state.state === "COMPLETE") body = (state.urls || []).length ? { urls: state.urls } : { failed: "Google arşivi boş geldi; video liste dışı ya da herkese açık mı?" };
+    else if (state.state === "FAILED" || state.state === "CANCELLED") body = { failed: `Google arşivi hazırlanamadı (${state.state === "FAILED" ? "hata" : "iptal"}); videoyu yeniden seç` };
+    if (body) {
+      const updated = await api(`/sources/${item.id}/portability`, { method: "PUT", body: JSON.stringify(body) });
+      sources = sources.map((s) => (s.id === updated.id ? updated : s));
+      renderSources();
+    }
+  } catch (error) {
+    console.warn(error);
+    if (force) report(error);
+  }
+}
+
+function followAllPortability() {
+  sources.filter((s) => s.portability_waiting && s.portability_job).forEach((item) => followPortability(item, false));
+}
 
 // A YouTube import of this session whose melody is out: open its first design in the timeline once.
 function openReadyImports() {
@@ -894,6 +992,12 @@ function fillSourceScore(node, item) {
   const busy = node.querySelector(".source-busy");
   busy.textContent = summary.busy ? summary.text : "";
   busy.classList.toggle("hidden", !summary.busy);
+  // A Google archive this page cannot follow on its own (reloaded, sign-in expired): a click asks again.
+  const stale = item.portability_waiting && !(portabilityToken && portabilityToken.until > Date.now());
+  busy.classList.toggle("link", !!stale);
+  busy.title = stale ? "Google'a arşivin durumunu sor (Google izni ister)" : "";
+  busy.onclick = stale ? () => followPortability(item, true) : null;
+  if (stale) busy.textContent += " · durumu kontrol et";
   const button = node.querySelector(".score-act");
   button.classList.toggle("hidden", !!summary.busy);
   button.disabled = false;
@@ -2046,6 +2150,7 @@ async function refresh() {
     renderGpu();
     render();
     openReadyImports();
+    followAllPortability();
   } catch (error) {
     console.warn(error);
     if (!passcode) return;
