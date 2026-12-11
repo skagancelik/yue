@@ -1541,6 +1541,44 @@ function trailingBars() {
   return daw.tl.bars.length - keep;
 }
 
+// The silence of both voices around unit u that "Boşluğu sil" takes out: { from, to } in units.
+// When it holds whole bars only those go, so the music after it stays on its beats; a shorter
+// silence goes whole. Null on a note, or after the last one (that is "Sondaki boşluğu sil").
+function gapAt(u) {
+  const notes = [...daw.tl.vocal, ...daw.tl.ins];
+  if (notes.some((n) => n.u0 <= u && u < n.u1)) return null;
+  const lo = Math.max(0, ...notes.filter((n) => n.u1 <= u).map((n) => n.u1));
+  const after = notes.filter((n) => n.u0 > u);
+  if (!after.length) return null;
+  const hi = Math.min(...after.map((n) => n.u0));
+  const whole = daw.tl.bars.filter((b) => b.u0 >= lo && b.u1 <= hi);
+  return whole.length ? { from: whole[0].u0, to: whole[whole.length - 1].u1, bars: whole.length } : { from: lo, to: hi, bars: 0 };
+}
+
+// A gap taken out of the song (ScoreModel.removeSpan): what comes after it moves back, its
+// syllables, chords and sections with it; track ranges follow their bars.
+function deleteDawGap(gap) {
+  if (scoreLocked()) return;
+  const count = daw.model.bars.length, oldBars = daw.tl.bars;
+  let result;
+  try { result = ScoreModel.removeSpan(daw.model, gap.from, gap.to); } catch (error) { dawMsg(error.message); return; }
+  try { dawScore(result.model, null, null, daw.map); } catch (error) { dawMsg(error.message); return; }
+  const newCount = daw.model.bars.length;
+  const gone = (b) => gap.from <= oldBars[b].u0 && oldBars[b].u1 <= gap.to;
+  let moved = false;
+  for (const track of daw.tracks) {
+    if (!track.bars) continue;
+    // A range lying wholly in the gap goes with it; the others follow their bars.
+    const end = (z) => (z + 1 < count ? result.barMap[z + 1] - 1 : newCount - 1);
+    const kept = track.bars.filter(([a, z]) => !Array.from({ length: z - a + 1 }, (_, i) => a + i).every(gone));
+    const bars = toRanges(barSet(kept.map(([a, z]) => [result.barMap[a], Math.max(result.barMap[a], end(z))]), newCount));
+    if (JSON.stringify(bars) !== JSON.stringify(track.bars)) { track.bars = bars; moved = true; }
+  }
+  if (moved) { daw.tracksDirty = true; renderDaw(); }
+  const said = $("daw-msg").textContent;
+  dawMsg(`${gap.bars ? `${gap.bars} boş ölçü` : `${spanText(gap.to - gap.from)} boşluk`} silindi; sonrası sola kaydı (geri alınabilir).${gap.bars ? "" : " Ölçü çizgisine göre yeri değişen notalar olabilir; gerekirse \"Notaları hizala\"."}${said ? " " + said : ""}`);
+}
+
 // Takes the empty bars at the end of the song out; the tracks end with the song.
 function trimDawEnd() {
   const extra = trailingBars();
@@ -1632,6 +1670,13 @@ function openDawMenu(event) {
     daw.marked = new Set([`${noteBox.dataset.voice}:${noteBox.dataset.u0}`]);
     renderDaw();
   }
+  // Off the notes, on silence of both voices: "Sil" takes that gap out of the song.
+  const gap = noteBox ? null : gapAt(unitAt(event.clientX));
+  if (gap && (daw.marked.size || daw.note)) {
+    Object.assign(daw, { note: null, tray: null, bars: null });
+    daw.marked.clear();
+    renderDaw();
+  }
   const pick = markedPick(), has = pick.vocal.length + pick.ins.length > 0;
   const menu = el("div", "menu daw-menu");
   menu.setAttribute("role", "menu");
@@ -1661,7 +1706,8 @@ function openDawMenu(event) {
     item("Kes", "⌘X", has, () => deleteDawNotes(true)),
     item("Kopyala", "⌘C", has, copyDawNotes),
     item("Yapıştır (sarı çizgiye)", "⌘V", !!dawClip, pasteDawNotes),
-    item("Sil", "⌫", has, () => deleteDawNotes(false), " danger"),
+    gap ? item(`Boşluğu sil (${spanText(gap.to - gap.from)})`, "⌫", true, () => deleteDawGap(gap), " danger")
+      : item("Sil", "⌫", has, () => deleteDawNotes(false), " danger"),
     el("div", "menu-divider"),
     item("Bölüm ata (verse, chorus …)", "▸", !!range, sectionList),
     el("div", "menu-divider"),
