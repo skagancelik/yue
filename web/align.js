@@ -145,7 +145,14 @@ const Align = (() => {
   // How badly a line fits some phrases, when nothing fits: as many notes as syllables is the goal.
   const misfit = (s, n) => (s > n ? (s - n) * 1.6 : (n - s) * 0.5) + 4;
 
-  function autoAlign(tl, lyrics) {
+  // Letters that hiss or burst when sung: a line with them cannot be the hummed stretch the
+  // recording has no hiss in (Voicing.hummedNotes). A line without them (lalala, "yerini gören
+  // olmaz") may be.
+  const HISS = /[sşzçcfhtkpj]/giu;
+  const HUM_COST = 6;
+
+  // hummed (optional): per vocal note number, whether the recording only hums there (Voicing).
+  function autoAlign(tl, lyrics, { hummed = null } = {}) {
     const { lines, sylls } = lyricLines(lyrics || "");
     const map = new Array(sylls.length).fill(null);
     const ps = phrases(tl);
@@ -163,6 +170,15 @@ const Align = (() => {
         cache.set(id, found ? { cost: found.cost, notes: found.notes, groups } : { cost: misfit(gs.length, n), notes: null, groups });
       }
       return cache.get(id);
+    };
+    // How much of phrases j..j+k-1 is hummed, and how surely line i's words would hiss there.
+    const humOf = ps.map((p) => (hummed ? p.notes.filter((n) => hummed[n]).length / p.notes.length : 0));
+    const hissOf = lines.map((line) => Math.min(3, line.gs.map((g) => sylls[g].text).join("").match(HISS)?.length || 0) / 3);
+    const humCost = (hiss, j, k) => {
+      if (!hummed) return 0;
+      let notes = 0, hum = 0;
+      for (let q = j; q < j + k; q++) { notes += ps[q].notes.length; hum += humOf[q] * ps[q].notes.length; }
+      return HUM_COST * hiss * (hum / Math.max(1, notes));
     };
     const bonus = (i, j) => {
       if (!lines[i].first) return 0;
@@ -187,16 +203,17 @@ const Align = (() => {
           if (here === INF) continue;
           // Before a line after a played part, leaving its phrases out costs little.
           const cheap = i < L && i > 0 && lines[i].gap;
-          if (j < P) relax(i, j + 1, 1, here + (cheap ? 0.3 * ps[j].notes.length : skip(i, j)), { type: "skip", i, j, f });
+          // A hummed phrase is left out for little: nothing is sung there.
+          if (j < P) relax(i, j + 1, 1, here + (cheap ? 0.3 * ps[j].notes.length : skip(i, j)) * (1 - 0.7 * humOf[j]), { type: "skip", i, j, f });
           if (i < L) {
             for (let k = 1; k <= 4 && j + k <= P; k++) {
               const fit = fitOf(`${i}`, lines[i].gs, j, k);
-              relax(i + 1, j + k, 0, here + fit.cost + 0.7 * (k - 1) + bonus(i, j) + gapCost(i, f), { type: "line", i, j, k, f: fit, from: f });
+              relax(i + 1, j + k, 0, here + fit.cost + 0.7 * (k - 1) + bonus(i, j) + gapCost(i, f) + humCost(hissOf[i], j, k), { type: "line", i, j, k, f: fit, from: f });
             }
           }
           if (i + 1 < L && j < P && lines[i].section === lines[i + 1].section && !lines[i + 1].gap) {
             const fit = fitOf(`${i}+`, [...lines[i].gs, ...lines[i + 1].gs], j, 1);
-            relax(i + 2, j + 1, 0, here + fit.cost + 1.2 + bonus(i, j) + gapCost(i, f), { type: "pair", i, j, f: fit, from: f });
+            relax(i + 2, j + 1, 0, here + fit.cost + 1.2 + bonus(i, j) + gapCost(i, f) + humCost(Math.max(hissOf[i], hissOf[i + 1]), j, 1), { type: "pair", i, j, f: fit, from: f });
           }
         }
       }
