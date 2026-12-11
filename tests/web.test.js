@@ -698,6 +698,26 @@ test("a broken MIDI file says so", () => {
   assert.throws(() => Midi.parse(new Uint8Array([1, 2, 3, 4])), /MIDI dosyası değil/);
 });
 
+test("forModel: ACE-Music gets the same score, no language at the head of its style, a length check", () => {
+  const tl = Timeline.build(ABC);
+  const map = Align.autoAlign(tl, LYRICS);
+  const yue = Arrange.compile({ abc: ABC, lyrics: LYRICS, map, style: "pop, instrumental intro on saz" });
+  assert.strictEqual(Arrange.forModel(yue, "yue2").style, yue.style);
+  assert.strictEqual(Arrange.forModel(yue, "yue2").model, "yue2");
+  const ace = Arrange.forModel(yue, "ace");
+  assert.strictEqual(ace.model, "ace");
+  assert.strictEqual(ace.abc, yue.abc, "the score goes as YuE2 gets it");
+  assert.strictEqual(ace.lyrics, yue.lyrics);
+  assert.strictEqual(ace.style, "pop, instrumental intro on saz, 96 BPM", "ACE-Music finds the language in the lyrics");
+  assert.ok(!ace.report.some((r) => /YuE2|Stile dil eklendi/.test(r.text)), JSON.stringify(ace.report));
+  assert.strictEqual(ace.textLength, ace.style.length + ace.lyrics.length);
+  const long = Arrange.forModel({ ...yue, lyrics: "la ".repeat(1400) }, "ace");
+  assert.ok(long.report.some((r) => r.kind === "warn" && /4096/.test(r.text)));
+  // An instrumental goes with its section tags only: ACE-Music reads that as [Instrumental].
+  const inst = Arrange.forModel(Arrange.instrumentalVersion(yue), "ace");
+  assert.ok(/^Instrumental, no vocals/.test(inst.style) && inst.lyrics.split("\n").every((l) => !l || /^\[.*\]$/.test(l)));
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok  ", name); } catch (error) { failed++; console.log("FAIL", name, "\n   ", error.message); }

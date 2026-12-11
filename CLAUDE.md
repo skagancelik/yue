@@ -14,14 +14,15 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `infra/` | Terraform (eu-central-1) |
 | `tests/web.test.js` | Tarayıcısız web mantığı testleri |
 | `worker/setup-youtube.sh` + `agent.py` `fetch_youtube` | YouTube'dan al: bağlantıdaki videonun sesi GPU kutusunda yt-dlp (+ Deno) ile indirilir, kayıt olur, melodi çıkarılır, ilk tasarım editörde açılır. AWS IP'leri YouTube bot denetimine takılabilir; o zaman video dosyası yüklenir (tarayıcı sesini WAV'a çevirir) |
+| `worker/setup-ace.sh` + `ace.py` + `ace-serve.service` | İkinci şarkı modeli ACE-Music V1 Flash: `acemusic` programı (sabit sürüm + sha256), kendi Python ortamı, sabit HF revizyonlu ağırlıklar (`/opt/yue/ace`). Formdaki "Model" seçimi; `Arrange.forModel` isteği modele göre çevirir |
 | `worker/lyric_check.py` | Söz netliği: ayrılmış vokali Whisper'la dinler, sözlere harf harf yakınlığını puanlar (`setup-asr.sh` ayrı venv) |
 
 ## Doğrulama
 ```bash
 node tests/web.test.js
-python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && bash -n worker/setup-asr.sh
-python3 -m py_compile api/handler.py worker/agent.py worker/transcribe.py worker/voice_notes.py
-bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh
+python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && bash -n worker/setup-asr.sh
+python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/transcribe.py worker/voice_notes.py
+bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh
 for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).
@@ -44,6 +45,13 @@ Turbo commit'i (`TURBO_REF`) ve HF model revizyonları (`MODELS` + `turbo.env` `
 - **Kötü sonuçta önce notaya bak:** SheetSage2 transkripsiyonları sık sık on altılık kaymış başlangıçlar ve tek tük farklı ölçülü (2/4) ölçüler üretir; YuE2 notayı yazıldığı gibi okur. Stil ya da akoru suçlamadan önce payload'daki ABC'de vuruş dışı başlangıçları ve ölçü değişimlerini kontrol et. Editördeki "Notaları hizala" (`ScoreModel.tidy` = `evenMeter` + `quantize`) bunu düzeltir.
 - Enstrümantal: sözler yalnız bölüm etiketleriyle gider, Vocal notaları Ins'e geçer, stil "Instrumental, no vocals …" der (YuE2'nin önerdiği yol).
 - Seed yalnız aynı ağırlık + aynı çalışma ortamında aynı sonucu verir.
+
+## ACE-Music V1 Flash hakkında
+- İkinci model, formda seçilir (`model: "ace"`; iş kaydında `model`). Girdisi: caption (= stil), etiketli söz, ABC nota (`score`). Nota düzeni YuE2'ninkiyle aynı (SheetSage2: `V: Vocal`, `V: Ins`, akorlar, `% section`), bu yüzden `compile` çıktısı aynen gider; `Arrange.forModel` yalnız YuE2'ye özgü olanı ayıklar (stilin başındaki dil: ACE dili sözden anlar). `cot` ve `cfg_scale` yok; akorlar notadaysa izlenir. Tempo/ton/ölçü notanın başlığından, süre notanın uzunluğundan (`ace.score_seconds`).
+- Stil + söz birlikte en çok 4096 karakter. Bölüm etiketine düzenleme notu yazılabilir: `[Chorus - Full Band]`.
+- Sesten üretmez: eser tasarımı yoksa kaydın melodisi çıkarılıp (sözlü ise `prepare.js` ile) nota olarak gider.
+- GPU'da YuE2 ile aynı anda durmaz (ikisi de 24 GB'ın çoğunu alır): agent modeli işe göre değiştirir (`start_engine`), farklı modelin işleri sırayla çalışır.
+- Lisans: ACE Music v1 Flash Community License. Ticari kullanım serbest (yıllık ciro 500 bin $'a kadar); başkalarına self-servis müzik üretim servisi sunmak ayrı lisans ister. Müzik üretilen ekranda "ACE Music" → https://acemusic.ai bağlantısı zorunlu (formda model ipucunda).
 
 ## Lisans
 YuE2 ağırlıkları CC BY-NC 4.0 (+ yaratıcılara ek izin); ticari kullanım için M-A-P'ye danışılmalı.

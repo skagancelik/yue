@@ -838,9 +838,14 @@ function updateCreate() {
     : `GPU kapalı · açılış ~3 dk + düzenleme ~1–3 dk${variants > 1 ? ` (${variants} varyasyon birlikte)` : ""}`;
   const design = selectedDesign();
   $("create-note").textContent += design ? ` · eser tasarımı «${design.name}» ile` : " · kayıttan";
+  if (chosenModel() === "ace") {
+    $("create-note").textContent += " · ACE-Music";
+    if (gpu.worker.ace_ready === false && warm) $("create-note").textContent += " (bu GPU'da henüz kurulu değil; kurulum açılışta yapılır)";
+    else if (gpu.worker.engine !== "ace" && warm) $("create-note").textContent += " (model değişecek, +1–2 dk)";
+  }
   if (instrumentalChosen()) $("create-note").textContent += design ? " · enstrümantal (söz gitmez)" : " · enstrümantal için eser tasarımı seç";
   // A setting changed from its default is said here, so the folded Ayarlar hide nothing that matters.
-  if (instrumentalChosen() || $("cfg-scale").value || $("seed").value) $("create-advanced").open = true;
+  if (instrumentalChosen() || ($("cfg-scale").value && chosenModel() !== "ace") || $("seed").value) $("create-advanced").open = true;
 }
 
 const selectedItem = () => source && source.id && sources.find((s) => s.id === source.id);
@@ -928,8 +933,27 @@ async function prepareDesign(design, style, lyrics = "", instrumental = instrume
   } else lyrics = lyrics || design.lyrics || "";
   // An instrumental plays the notes as written: no syllables to fit them to.
   const compiled = Arrange.compile({ abc, lyrics, map, melisma, tracks: design.tracks || [], style, chords: design.harmony !== "free", options: instrumental ? { fit: false, instrumentalParts: false } : {} });
-  return instrumental ? Arrange.instrumentalVersion(compiled) : compiled;
+  return Arrange.forModel(instrumental ? Arrange.instrumentalVersion(compiled) : compiled, chosenModel());
 }
+
+// The song model chosen in the form (Arrange.forModel, worker/ace.py); remembered on this browser.
+function chosenModel() { return $("model").value === "ace" ? "ace" : "yue2"; }
+function modelTo(model) { return model === "ace" ? "ACE-Music'e" : "YuE2'ye"; }
+try { const saved = localStorage.getItem("yue.model"); if (saved === "ace" || saved === "yue2") $("model").value = saved; } catch (_) {}
+function renderModel() {
+  const ace = chosenModel() === "ace";
+  $("model-hint").classList.toggle("hidden", !ace);
+  for (const node of document.querySelectorAll(".model-to")) node.textContent = modelTo(chosenModel());
+  // Stile bağlılık is YuE2's cfg_scale; ACE-Music keeps its own evaluated setting.
+  $("cfg-scale").disabled = ace;
+  $("cfg-scale").title = ace ? "ACE-Music'te kullanılmaz (modelin kendi ayarı geçerli)" : "YuE2 stil metnine ve söze ne kadar sıkı uysun (cfg_scale)";
+}
+$("model").addEventListener("change", () => {
+  try { localStorage.setItem("yue.model", chosenModel()); } catch (_) {}
+  renderModel();
+  updateCreate();
+});
+renderModel();
 
 // How many chords a design's score has (null until its score is read; the panels redraw then).
 const chordCounts = new Map();   // design id + its last change → count
@@ -952,7 +976,9 @@ async function setHarmony(design, harmony) {
 }
 
 function showYuePreview(compiled, title, unsaved) {
-  $("yp-title").textContent = `YuE2'ye gidecekler · ${title}`;
+  if (!compiled.model) compiled = Arrange.forModel(compiled, chosenModel());
+  const ace = compiled.model === "ace";
+  $("yp-title").textContent = `${modelTo(compiled.model)} gidecekler · ${title}`;
   $("yp-report").replaceChildren(...(compiled.report.length ? compiled.report : [{ kind: "ok", text: "Notada değiştirilecek bir şey yok." }]).map((r) => {
     const line = document.createElement("div");
     line.className = r.kind;
@@ -972,17 +998,25 @@ function showYuePreview(compiled, title, unsaved) {
   // Besides these three the worker sends the planning mode (cot: "full" when the score carries
   // chords, else "melody"; see worker/agent.py) and the seed of each variant.
   const seed = $("seed").value === "" ? null : Number($("seed").value), variants = Number($("variants").value);
-  const cfg = $("cfg-scale").value === "" ? null : Number($("cfg-scale").value);
+  const cfg = ace || $("cfg-scale").value === "" ? null : Number($("cfg-scale").value);
   const seeds = seed == null ? "rastgele" : Array.from({ length: variants }, (_, k) => seed + k * 7919).join(", ");
-  $("yp-request").replaceChildren(...[
+  $("yp-request").replaceChildren(...(ace ? [
+    ["model", "ACE-Music V1 Flash: stil = caption, sözler, nota (score) olduğu gibi; tempo, ton ve ölçü notanın başlığından, süre notanın uzunluğundan"],
+    ["akorlar", compiled.chords ? `notadaki ${compiled.chords} akor gidiyor, eşlik onlara göre çalınır` : "nota akorsuz gidiyor, eşliği ACE-Music kurar"],
+    ["tohum (seed)", `${seeds}${variants > 1 ? ` (${variants} varyasyon, her biri ayrı istek)` : ""}`],
+    ["stil + söz", `${compiled.textLength} / ${Arrange.ACE_TEXT} karakter`], ["nota", `${compiled.abc.split("\n").length} satır`],
+  ] : [
+    ["model", "YuE2"],
     ["mod (cot)", compiled.cot === "full"
       ? `full: YuE2 bu melodiyi söyler/çalar, eşliği notadaki ${compiled.chords} akora göre çalar (enstrümanları stil belirler)`
       : "melody: YuE2 bu melodiyi söyler/çalar, eşliği (akorları, enstrümanları) kendisi uydurur"],
     ["stile bağlılık (cfg_scale)", cfg == null ? "normal (YuE2 varsayılanı, 1.0)" : `${cfg}: stil ve söz daha sıkı uygulanır; üretim daha yavaş`],
     ["tohum (seed)", `${seeds}${variants > 1 ? ` (${variants} varyasyon, her biri ayrı istek)` : ""}`],
     ["stil", `${compiled.style.length} karakter`], ["söz", `${compiled.lyrics.length} karakter`], ["nota", `${compiled.abc.split("\n").length} satır`],
-  ].map(([k, v]) => { const row = document.createElement("div"); row.append(Object.assign(document.createElement("b"), { textContent: `${k}: ` }), v); return row; }));
-  previewRequest = { style: compiled.style, lyrics: compiled.lyrics, abc: compiled.abc, cot: compiled.cot, seed, ...(cfg == null ? {} : { cfg_scale: cfg }) };
+  ]).map(([k, v]) => { const row = document.createElement("div"); row.append(Object.assign(document.createElement("b"), { textContent: `${k}: ` }), v); return row; }));
+  previewRequest = ace
+    ? { caption: compiled.style, lyrics: compiled.lyrics, score: compiled.abc, seed }
+    : { style: compiled.style, lyrics: compiled.lyrics, abc: compiled.abc, cot: compiled.cot, seed, ...(cfg == null ? {} : { cfg_scale: cfg }) };
   $("yp-copied").textContent = "";
   $("yp-json").classList.add("hidden");
   $("yp-note").textContent = (compiled.style.length > 2000 ? "Stil 2000 karakterden uzun; kısaltman gerekir. " : "")
@@ -1025,10 +1059,10 @@ $("create").addEventListener("click", async () => {
       folder_id: currentFolder().id, title: $("title").value.trim() || (source.name || "").replace(/\.[^.]+$/, ""),
       style: $("style").value.trim(), lyrics: $("lyrics").value.trim(),
       variants: Number($("variants").value), seed, stems: $("auto-stems").checked,
-      stop_gpu: $("stop-gpu").checked,
+      stop_gpu: $("stop-gpu").checked, model: chosenModel(),
     };
     if ($("lyric-check").checked && $("auto-stems").checked && !instrumentalChosen()) body.lyric_check = true;
-    if ($("cfg-scale").value !== "") body.cfg_scale = Number($("cfg-scale").value);
+    if ($("cfg-scale").value !== "" && body.model !== "ace") body.cfg_scale = Number($("cfg-scale").value);
     if (source.id) body.source_id = source.id;
     else { body.upload_key = source.key; body.source_name = source.name; }
     // An eser tasarımı: its score sent prepared (lyrics laid on it, unsung bars to the instrument,
@@ -1039,6 +1073,7 @@ $("create").addEventListener("click", async () => {
       body.design_id = design.id;
       const compiled = await prepareDesign(design, body.style, body.lyrics);
       if (compiled.style.length > 2000) throw new Error("İzlerle birlikte stil 2000 karakteri aşıyor; stili ya da iz açıklamalarını kısalt");
+      if (compiled.model === "ace" && compiled.textLength > Arrange.ACE_TEXT) throw new Error(`ACE-Music stil ve sözü birlikte en çok ${Arrange.ACE_TEXT} karakter okur; bu istek ${compiled.textLength} karakter. Sözü ya da stili kısalt`);
       Object.assign(body, { abc: compiled.abc, lyrics: compiled.lyrics, style: compiled.style, style_base: body.style,
         lyrics_layout: { at: compiled.at, ...(compiled.melisma ? { melisma: compiled.melisma } : {}) }, cot: compiled.cot });
       // Nothing is sung, so there is nothing to separate.
@@ -1338,7 +1373,7 @@ function fillJob(node, job) {
   const from = job.design_name ? ` · eser tasarımı «${job.design_name}»${job.cot === "full" ? " · akorlarıyla" : ""}`
     : { prepared: " · hazırlanmış nota", edited: " · düzeltilmiş nota", transcript: " · çıkarılmış nota", auto: " · ses kaydından, sözler otomatik yerleşti" }[job.score_from] || (job.status ? " · ses kaydından" : "");
   const meta = node.querySelector(".meta");
-  meta.textContent = fmtAgo(job.created_at) + from + (job.instrumental ? " · enstrümantal" : "") + (job.cfg_scale ? ` · stile bağlılık ${job.cfg_scale}` : "");
+  meta.textContent = fmtAgo(job.created_at) + (job.model === "ace" ? " · ACE-Music" : "") + from + (job.instrumental ? " · enstrümantal" : "") + (job.cfg_scale ? ` · stile bağlılık ${job.cfg_scale}` : "");
   if (job.seed != null) {
     // The seed, to make the same arrangement again with one setting changed.
     const seed = document.createElement("button");
@@ -1789,6 +1824,8 @@ function reuse(job) {
   $("lyrics").value = job.lyrics;
   $("cfg-scale").value = job.cfg_scale ? String(job.cfg_scale) : "";
   $("gen-kind").value = job.instrumental ? "instrumental" : "song";
+  $("model").value = job.model === "ace" ? "ace" : "yue2";
+  renderModel();
   // What was sent is the compiled lyrics; a design laid out in the timeline keeps the editor's.
   if (design && editorLyrics(design)) $("lyrics").value = editorLyrics(design);
   updateCreate();

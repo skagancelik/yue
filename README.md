@@ -16,6 +16,8 @@ Tarayıcı ──► CloudFront ──► S3 (web/)                         [her
                      SheetSage2: yüklenen şarkı → melodi (ABC)
                      YuE2-3B: melodi + söz + stil → yeni şarkı (48 kHz)
                   sonuç ─► S3 outputs/ (MP3 320k + FLAC + ABC nota)
+                  ya da ACE-Music V1 Flash (acemusic serve): nota + söz + stil → şarkı
+                     (iki modelden biri GPU'da; iş hangisini isterse o yüklenir)
                   BS-RoFormer: şarkı → altyapı + vokal (YuE2 durdurulur, GPU'yu tek başına kullanır)
                   "Üretim sonunda GPU'yu durdur" seçiliyse iş bitince ~30 sn'de,
                   değilse 10 dk iş yoksa kendini kapatır
@@ -32,7 +34,7 @@ yue-janitor (dakikada bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa b
 ## Maliyet (eu-central-1)
 | Kalem | Tutar |
 |---|---|
-| Sabit (45 GB gp3 disk + S3 + Lambda/DynamoDB/CloudFront free tier) | ≈ $5/ay |
+| Sabit (80 GB gp3 disk + S3 + Lambda/DynamoDB/CloudFront free tier) | ≈ $8/ay |
 | GPU g6.xlarge on-demand (sadece açıkken) | ≈ $1/saat |
 | İlk şarkı, "GPU'yu durdur" açık (açılış ~3 dk + üretim ~3 dk + vokal ayrımı ~3,5 dk) | ≈ $0.17 |
 | Aynı, "GPU'yu durdur" kapalı (+10 dk boşta bekleme) | ≈ $0.33 |
@@ -68,3 +70,4 @@ aws ssm start-session --target <instance-id> --profile yue      # tail -f /var/l
 
 ## Lisans
 Bu repo: Apache-2.0. YuE2 ağırlıkları **CC BY-NC 4.0** (+ yaratıcılar için ek izin); şirket olarak ticari kullanım için M-A-P ile iletişime geçilmeli.
+[ACE Music](https://acemusic.ai) V1 Flash ağırlıkları **ACE Music v1 Flash Community License**: ticari kullanım yıllık 500 bin $ ciroya kadar serbest; başkalarına müzik üretim servisi olarak açmak ayrı lisans ister; arayüzde "ACE Music" bağlantısı gösterilmeli.

@@ -744,7 +744,32 @@ const Arrange = (() => {
     return { abc: ScoreModel.serialize(out).text, count: line.length, key: key.name };
   }
 
-  return { compile, fromRecording, nameSections, plannedSections, syllableSections, instrumentalVersion, borrowChords, suggestChords, sungNotes, composeStyle, trackPhrase, scopeText, canon, tagText, INSTRUMENTS, FEELS, feelLabel, instrumentLabel };
+  // ---- the song model
+
+  // The studio makes songs with two models that read the same score layout (Vocal sung, Ins played,
+  // chord names, "% section" comments) but differ around it. A compiled request is in YuE2's form;
+  // forModel turns it into the chosen model's. ACE-Music V1 Flash (worker/ace.py) reads the style as
+  // its caption and finds the language in the lyrics itself (the "Turkish" compile puts at the head
+  // of the style for YuE2 goes), follows the score with its chords as written (no cot), takes the
+  // song's tempo, key and metre from the score's header, and reads at most 4096 characters of style
+  // and lyrics together.
+  const MODELS = { yue2: "YuE2", ace: "ACE-Music" };
+  const ACE_TEXT = 4096;
+  function forModel(compiled, model) {
+    if (model !== "ace") return { ...compiled, model: "yue2" };
+    const report = compiled.report.filter((r) => !/^Stile dil eklendi/.test(r.text))
+      .map((r) => ({ ...r, text: r.text.replace(/ \(mod: (full|melody)\)/g, "").replace(/YuE2/g, "ACE-Music") }));
+    let style = compiled.style;
+    if (compiled.language) {
+      const parts = style.split(",").map((p) => p.trim());
+      if (parts[0] === compiled.language) style = parts.slice(1).filter(Boolean).join(", ");
+    }
+    const total = style.length + compiled.lyrics.length;
+    if (total > ACE_TEXT) report.push({ kind: "warn", text: `ACE-Music stil ve sözü birlikte en çok ${ACE_TEXT} karakter okur; bu istek ${total} karakter. Sözü ya da stili kısalt.` });
+    return { ...compiled, style, report, language: null, model: "ace", textLength: total };
+  }
+
+  return { forModel, MODELS, ACE_TEXT, compile, fromRecording, nameSections, plannedSections, syllableSections, instrumentalVersion, borrowChords, suggestChords, sungNotes, composeStyle, trackPhrase, scopeText, canon, tagText, INSTRUMENTS, FEELS, feelLabel, instrumentLabel };
 })();
 
 if (typeof module !== "undefined") module.exports = Arrange;

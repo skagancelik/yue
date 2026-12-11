@@ -78,7 +78,7 @@
           </label>
           <div class="prep-actions">
             <button type="button" id="prep-daw" class="btn ghost small hidden" title="Seçili eser tasarımının notasını, hecelerini ve izlerini zaman çizgisinde hazırla"><i data-icon="sliders-horizontal"></i> Eser tasarımını aç</button>
-            <button type="button" id="prep-preview" class="btn ghost small hidden"><i data-icon="eye"></i> YuE2'ye gidecek hali</button>
+            <button type="button" id="prep-preview" class="btn ghost small hidden"><i data-icon="eye"></i> <span class="model-to">YuE2'ye</span> gidecek hali</button>
           </div>
         </div>
 
@@ -104,8 +104,15 @@
         <textarea id="lyrics" rows="12" maxlength="16000" placeholder="[Verse]&#10;İlk dize&#10;İkinci dize&#10;&#10;[Chorus]&#10;Nakarat…"></textarea>
         <div class="hint muted small">Sözleri kayıttaki sırayla yaz. Mırıldandığın ya da çalınacak ara melodileri sözsüz, boş bir etiketle yaz (<b>[Intro]</b>, <b>[Interlude]</b>, <b>[Outro]</b>): oraları insan sesi değil enstrüman çalar.</div>
 
-        <label class="field-label" for="variants">4 · Kaç düzenleme?</label>
+        <label class="field-label" for="model">4 · Model ve kaç düzenleme?</label>
+        <div class="row model-row">
+          <select id="model" title="Şarkıyı hangi model üretsin. İkisi de aynı eser tasarımını (nota, söz, hece yerleşimi) okur; stil ve söz her birine kendi biçiminde gider.">
+            <option value="yue2">YuE2</option>
+            <option value="ace">ACE-Music V1 Flash</option>
+          </select>
         <select id="variants" title="Aynı istekten kaç düzenleme yapılsın; her biri ayrı seed ile, ayrı GPU süresi"><option value="1">1 düzenleme</option><option value="2">2 düzenleme (farklı seed)</option><option value="3">3 düzenleme (farklı seed)</option><option value="4">4 düzenleme (farklı seed)</option></select>
+        </div>
+        <div id="model-hint" class="hint muted small hidden">ACE-Music kayıttan değil notadan üretir: eser tasarımı yoksa kaydın notası çıkarılıp kullanılır. Stil ve söz birlikte en çok 4096 karakter. Model: <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a></div>
 
         <button id="create" class="btn primary wide" disabled><i data-icon="mic"></i> Düzenleme yap</button>
         <p id="create-note" class="muted small center"></p>
@@ -336,7 +343,7 @@
       <button type="button" id="daw-midi-out" class="btn ghost small" title="Notayı MIDI dosyası olarak indir: Vocal ve Ins izleri, tempo, ölçü, heceler (sözler) ve akorlar"><i data-icon="download"></i> MIDI indir</button>
       <button type="button" id="daw-midi-in" class="btn ghost small" title="Bir MIDI dosyasının melodisini Vocal'a yükle (adı Vocal/melodi olan iz, yoksa en dolu iz). Vuruşa oturmuş dosya vuruşlarıyla, oturmamış olan zamanıyla gelir. Geri alınabilir."><i data-icon="upload"></i> MIDI'den nota</button>
       <input type="file" id="daw-midi-file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
-      <button type="button" id="daw-preview" class="btn ghost small" title="Bu eser tasarımından YuE2'ye gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> YuE2'ye gidecek hali</button>
+      <button type="button" id="daw-preview" class="btn ghost small" title="Bu eser tasarımından YuE2'ye gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> <span class="model-to">YuE2'ye</span> gidecek hali</button>
       <span id="daw-origin" class="muted small"></span>
       <button type="button" id="daw-save" class="btn primary small" disabled><i data-icon="save"></i> Kaydet</button>
       <button type="button" id="daw-close" class="icon-btn" aria-label="Kapat"><i data-icon="x"></i></button>

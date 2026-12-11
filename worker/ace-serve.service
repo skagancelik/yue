@@ -1,0 +1,17 @@
+[Unit]
+Description=ACE-Music V1 Flash inference service
+After=network-online.target
+
+[Service]
+# Same HOME and runtime as worker/setup-ace.sh. The agent starts this only while ACE-Music songs
+# are made (YuE2 is stopped then: each holds most of the 24 GB card).
+Environment=HOME=/opt/yue/ace/home
+Environment=ACEMUSIC_RUNTIME_DIR=/opt/yue/ace/runtime
+Environment=CUDA_VISIBLE_DEVICES=0
+WorkingDirectory=/opt/yue/ace
+ExecStart=/opt/yue/ace/bin/acemusic serve --port 23765 --models /opt/yue/ace/models --out /opt/yue/ace/songs
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+StandardOutput=append:/var/log/ace-serve.log
+StandardError=append:/var/log/ace-serve.log

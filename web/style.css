@@ -561,3 +561,5 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 .design-menu { min-width: 260px; }
 .design-menu .menu-item { white-space: nowrap; }
 #variants { width: 100%; }
+.model-row { margin-top: 0; }
+.model-row select { width: 100%; }
