@@ -396,6 +396,21 @@ Z2|
   assert.strictEqual(inst.lyrics, "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Chorus]\nSevdim seni deli");
 });
 
+test("fromRecording with only tags is an instrumental: one meter, the melody on the instrument, the chords kept", () => {
+  // A transcription as it comes: a lone 3/8 bar, an off-beat start, chords, the melody in Vocal.
+  const abc = 'X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=129\nV: Vocal clef=treble name="Vocal Melody" snm="Vocal"\nV: Ins clef=treble name="Ins Melody" snm="Inst."\nK:Bbm\n% chorus\n'
+    + 'V: Vocal\n"Bbm"F,8C4C8=G,4-G,4B,4-|"Gbmaj7"B,8z4F,4G,4=E,4G,8|\nV: Ins\nZ2|\nV: Vocal\nM:3/8\n"Bbm"B,4z8|\nV: Ins\nM:3/8\nZ|\nV: Vocal\nM:4/4\n"Fm"C8z4=G,4A,4G,4G,4F,4|"Bbm"B,32|\nV: Ins\nM:4/4\nZ2|\n';
+  const out = Arrange.forModel(Arrange.fromRecording({ abc, lyrics: "[Instrumental]", style: "Acoustic Guitar, Strings", model: "ace" }), "ace");
+  const model = ScoreModel.parse(out.abc);
+  assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes, []);
+  assert.strictEqual(ScoreModel.voiceLine(model, "ins").notes.length, 17);
+  assert.deepStrictEqual(ScoreModel.gridCheck(model).meterChanges, 0);
+  assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["Bbm", "Gbmaj7", "Bbm", "Fm", "Bbm"]);
+  assert.strictEqual(out.cot, "full");
+  assert.strictEqual(out.lyrics, "[Instrumental]");
+  assert.ok(/^Instrumental, no vocals, Acoustic Guitar, Strings, 129 BPM/.test(out.style), out.style);
+});
+
 test("worker/prepare.js prints the request YuE2 gets from a recording's score and the lyrics", () => {
   const fs = require("fs"), os = require("os"), path = require("path"), { execFileSync } = require("child_process");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prepare-"));
@@ -689,6 +704,8 @@ test("sung notes go on a template's grid: its tempo, chords and Ins stay, its me
   const out = Midi.toScore(notes, { template });
   assert.strictEqual(out.report.mode, "template");
   assert.ok(Math.abs(out.report.shift - 0.8) < 0.05 && Math.abs(out.report.scale - 1.01) < 0.004, JSON.stringify(out.report));
+  // Its Q: is the tempo the notes were put on (1% slower than the template's), not the template's.
+  assert.strictEqual(out.bpm, 103);
   const model = ScoreModel.parse(out.abc);
   assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["G", "C", "Em", "Em"]);
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "ins").notes.map((n) => [n.u0, n.dur]), [[56, 8]]);
