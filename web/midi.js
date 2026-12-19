@@ -347,6 +347,13 @@ const Midi = (() => {
     const unit = SM.unitDenominator(model);
     const grid = Math.max(1, unit / 16), breath = Math.max(1, unit / 8);
     const snapped = snap(notes, { perUnit, origin, grid, breath });
+    // The template's grid stretched onto the recording plays at another tempo than its Q: says
+    // (SheetSage2 writes a whole number: 125 for a song sung at 126.3, a second and more of drift
+    // by the end): the score's Q: is the tempo the notes were put on.
+    if (report.mode === "template" && Math.abs(report.scale - 1) > 1e-9) {
+      const bpm = Math.round(tempoOf(model) / report.scale);
+      if (bpm !== Math.round(tempoOf(model))) model = { ...model, header: model.header.map((l) => (/^Q:/.test(l) ? `Q:1/4=${bpm}` : l)) };
+    }
     const out = SM.writeLine({ ...model }, "vocal", snapped.notes);
     return { abc: SM.serialize(out).text, bpm: Math.round(tempoOf(out)), key: headerField(out, "K"), notes: snapped.notes.length, dropped: snapped.dropped,
       report: { ...report, origin, perUnit } };

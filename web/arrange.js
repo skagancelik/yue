@@ -641,6 +641,13 @@ const Arrange = (() => {
       const placed = map.filter((n) => n != null).length;
       notes.push({ kind: placed === sylls.length ? "ok" : "warn", text: `Sözün ${placed}/${sylls.length} hecesi kayıttaki melodiye otomatik yerleşti${named.named ? `; bölümler söz etiketlerine göre adlandırıldı (${named.named})` : ""}.` });
     }
+    // Only section tags, no words: an instrumental of the recording. Its melody goes to the
+    // instrument voice (left in Vocal it is hummed by a voice or dropped) over the song's chords.
+    if (!sylls.length) {
+      const compiled = instrumentalVersion(compile({ abc: ScoreModel.serialize(model).text, lyrics, map, tracks, style, chords: true, options: { fit: false, instrumentalParts: false } }));
+      compiled.report = [...notes, ...compiled.report.filter((r) => !/kayıtlı hece yerleşimi yok/.test(r.text))];
+      return compiled;
+    }
     // ACE-Music gets the lines as written (it places words itself; a line cut at a breath only confuses it).
     const compiled = compile({ abc: ScoreModel.serialize(model).text, lyrics, map, tracks, style, chords: false, options: { phraseLines: songModel !== "ace" } });
     compiled.report = [...notes, ...compiled.report.filter((r) => !/kayıtlı hece yerleşimi yok/.test(r.text))];

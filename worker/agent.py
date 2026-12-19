@@ -313,7 +313,11 @@ def process(job):
             score = s3.get_object(Bucket=BUCKET, Key=job["score_key"])["Body"].read().decode("utf-8")
             # Prepared from the recording on an earlier attempt: the lyrics and style made with it.
             lyrics, style = job.get("lyrics_sent") or lyrics, job.get("style_sent") or style
-        elif job.get("prepare"):
+        elif job.get("prepare") or (model == "ace" and job.get("source_id")):
+            # ACE-Music with no words to sing gets the recording prepared too (Arrange.fromRecording):
+            # an instrumental, its melody on the beat in one meter and played by the instrument voice
+            # over the song's chords. The raw extraction (odd 3/8 bars, off-beat starts, the melody
+            # in Vocal with nothing to sing) made it stumble.
             prepared = prepare_from_recording(job, work)
             if prepared:
                 score, lyrics, style, cot = prepared["abc"], prepared["lyrics"], prepared["style"], prepared["cot"]
