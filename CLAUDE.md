@@ -16,14 +16,15 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `worker/setup-youtube.sh` + `agent.py` `fetch_youtube` | YouTube'dan al: bağlantıdaki videonun sesi GPU kutusunda yt-dlp (+ Deno) ile indirilir, kayıt olur, melodi çıkarılır, ilk tasarım editörde açılır. AWS IP'leri YouTube bot denetimine takılabilir; o zaman video dosyası yüklenir (tarayıcı sesini WAV'a çevirir) |
 | `worker/setup-ace.sh` + `ace.py` + `ace-serve.service` | İkinci şarkı modeli ACE-Music V1 Flash: `acemusic` programı (sabit sürüm + sha256), kendi Python ortamı, sabit HF revizyonlu ağırlıklar (`/opt/yue/ace`). Formdaki "Model" seçimi; `Arrange.forModel` isteği modele göre çevirir |
 | `web/voicing.js` | Kaydın kendisinden mırıltı/söz ayrımı: ünsüz (tıslama) olmayan ≥5 sn'lik sesli bölümler mırıltıdır; nota saniyeleri kayda perde eşleşmesiyle oturtulur (`fit`). Worker'da `prepare.js` kaydı (ffmpeg, 16 kHz) okuyup `Align.autoAlign`'a verir: mırıldanan yere söz konmaz |
+| `worker/setup-magenta.sh` + `accompany.py` | Eşlik: Magenta RealTime 3 (Google DeepMind, CC BY 4.0) kaydı dinleyip bas/davul/diğer çalar. Resmi MLX dışa aktarımı MLX'in CUDA arka ucuyla (`mlx[cuda12]`), kendi ortamı `/opt/yue/mrt`; dosyalar GCS'den sabit generation + md5. Kayıt çıktıya girmez: rol başına ayrı WAV, kayda hizalı (40 ms gecikme kesilir, aynı uzunluk). Kayıttaki "Eşlik üret" |
 | `worker/lyric_check.py` | Söz netliği: ayrılmış vokali Whisper'la dinler, sözlere harf harf yakınlığını puanlar (`setup-asr.sh` ayrı venv) |
 
 ## Doğrulama
 ```bash
 node tests/web.test.js
-python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && bash -n worker/setup-asr.sh
-python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/transcribe.py worker/voice_notes.py
-bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh
+python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && python3 tests/accompany_test.py && bash -n worker/setup-asr.sh
+python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
+bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh
 for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).

@@ -670,6 +670,21 @@ def public_source(source):
     for key in ("transcribe_status", "transcribe_message", "transcribe_error", "transcribed_at", "lyrics_layout"):
         out[key] = source.get(key)
     out["tracks"] = source.get("tracks") or []
+    out["accompaniments"] = [public_accompaniment(a) for a in accompaniments(source)]
+    return out
+
+
+def accompaniments(source):
+    """The source's Magenta accompaniments (eşlik), oldest first."""
+    return sorted((source.get("accompaniments") or {}).values(), key=lambda a: int(a.get("at") or 0))
+
+
+def public_accompaniment(item):
+    out = {k: item.get(k) for k in ("id", "prompt", "status", "message", "error")}
+    out["roles"] = list(item.get("roles") or [])
+    out["at"] = int(item.get("at") or 0)
+    out["seconds"] = int(item["seconds"]) if item.get("seconds") is not None else None
+    out["files"] = [{"role": f["role"], "url": presign_get(f["key"])} for f in item.get("files") or []]
     return out
 
 
@@ -685,6 +700,7 @@ def transcript_versions(source):
 
 def source_keys(source):
     keys = [source[k] for k in ("key", "score_key", "transcript_key") if source.get(k)]
+    keys += [f["key"] for a in accompaniments(source) for f in a.get("files") or []]
     return list(dict.fromkeys(keys + [v["key"] for v in transcript_versions(source)]))
 
 
@@ -766,6 +782,57 @@ def create_transcription(source_id, stop_after):
     table.update_item(Key={"id": source_id},
                       UpdateExpression="SET transcribe_status = :q, transcribe_message = :m REMOVE transcribe_error",
                       ExpressionAttributeValues={":q": "queued", ":m": "Sırada"})
+
+
+# Magenta RealTime 3 roles (worker/accompany.py ROLES): what it plays along with the recording.
+ACCOMPANY_ROLES = ("bass", "drums", "other", "bass+drums", "bass+other", "drums+other", "bass+drums+other")
+
+
+def request_accompaniment(source_id, body):
+    """Eşlik: queue Magenta RealTime 3 to play the given roles along with the recording, each role a
+    separate WAV lined up with it (worker/accompany.py). The recording is not in the output."""
+    source = get_item(source_id, SOURCES, "Beste bulunamadı")
+    if source.get("import_pending"):
+        raise HttpError(409, "Kayıt henüz içe aktarılıyor")
+    prompt = validate_text(body, "prompt", 300, required=False)
+    if not prompt:
+        raise HttpError(400, "Eşlik için stil yazın (örn. acoustic guitar, warm bass, soft drums)")
+    roles = body.get("roles")
+    if not isinstance(roles, list) or not roles or len(roles) > 3 or len(set(roles)) != len(roles) \
+            or not all(r in ACCOMPANY_ROLES for r in roles):
+        raise HttpError(400, "roles geçersiz (bass, drums, other ya da birleşimleri; en çok 3)")
+    stop_after = validate_flag(body, "stop_gpu", default=False)
+    if any(a.get("status") in ("queued", "running") for a in accompaniments(source)):
+        raise HttpError(409, "Bu kayıt için bir eşlik zaten sırada; bitmesini bekleyin")
+    created = now()
+    task_id = uuid.uuid4().hex
+    task = {"id": task_id, "owner": TASKS, "kind": "accompany", "source_id": source_id, "prompt": prompt,
+            "roles": roles, "queue": "q", "status": "queued", "stage": "queued", "message": "Sırada",
+            "created_at": created * 1000, "updated_at": created}
+    if stop_after:
+        task["stop_after"] = True
+    entry = {"id": task_id, "prompt": prompt, "roles": roles, "status": "queued", "message": "Sırada", "at": created}
+    table.update_item(Key={"id": source_id}, UpdateExpression="SET accompaniments = if_not_exists(accompaniments, :e)",
+                      ExpressionAttributeValues={":e": {}})
+    table.update_item(Key={"id": source_id}, UpdateExpression="SET accompaniments.#t = :a",
+                      ExpressionAttributeNames={"#t": task_id}, ExpressionAttributeValues={":a": entry})
+    table.put_item(Item=task)
+    gpu_state = ensure_gpu(quick=True)
+    return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
+
+
+def delete_accompaniment(source_id, accompaniment_id):
+    source = get_item(source_id, SOURCES, "Beste bulunamadı")
+    item = (source.get("accompaniments") or {}).get(accompaniment_id)
+    if not item:
+        raise HttpError(404, "Eşlik bulunamadı")
+    if item.get("status") in ("queued", "running"):
+        raise HttpError(409, "Eşlik sürüyor; bitmesini bekleyin")
+    for f in item.get("files") or []:
+        s3.delete_object(Bucket=BUCKET, Key=f["key"])
+    table.update_item(Key={"id": source_id}, UpdateExpression="REMOVE accompaniments.#t",
+                      ExpressionAttributeNames={"#t": accompaniment_id})
+    return public_source(get_item(source_id, SOURCES, "Beste bulunamadı"))
 
 
 TRACK_TEXT = {"id": 40, "instrument": 80, "text": 300}
@@ -1218,7 +1285,7 @@ def status():
         "gpu": gpu,
         "worker": {k: worker.get(k) for k in ("state", "message", "heartbeat_at", "last_activity_at",
                                               "boot_seconds", "load_seconds", "instance_type", "requested_type",
-                                              "no_capacity_since", "last_capacity_try_at", "ace_ready", "engine")},
+                                              "no_capacity_since", "last_capacity_try_at", "ace_ready", "mrt_ready", "engine")},
         "queued": len(queue),
         "idle_minutes": IDLE_MINUTES,
         "now": now(),
@@ -1250,6 +1317,8 @@ ROUTES = [
     ("PATCH", r"/api/designs/([0-9a-f]{32})", lambda e, m: update_design(m.group(1), parse_body(e))),
     ("DELETE", r"/api/designs/([0-9a-f]{32})", lambda e, m: delete_design(m.group(1))),
     ("POST", r"/api/sources/([0-9a-f]{32})/transcribe", lambda e, m: request_transcription(m.group(1), parse_body(e))),
+    ("POST", r"/api/sources/([0-9a-f]{32})/accompany", lambda e, m: request_accompaniment(m.group(1), parse_body(e))),
+    ("DELETE", r"/api/sources/([0-9a-f]{32})/accompany/([0-9a-f]{32})", lambda e, m: delete_accompaniment(m.group(1), m.group(2))),
     ("GET", r"/api/styles", lambda e, m: {"styles": [public_style(i) for i in all_items(STYLES)]}),
     ("POST", r"/api/styles", lambda e, m: create_style(parse_body(e))),
     ("DELETE", r"/api/styles/([0-9a-f]{32})", lambda e, m: delete_style(m.group(1))),
@@ -1294,6 +1363,17 @@ def fail_transcription(source_id, message):
             raise
 
 
+def fail_accompaniment(source_id, task_id, message):
+    try:
+        table.update_item(Key={"id": source_id}, ConditionExpression="attribute_exists(accompaniments.#t)",
+                          UpdateExpression="SET accompaniments.#t.#s = :f, accompaniments.#t.#e = :e",
+                          ExpressionAttributeNames={"#t": task_id, "#s": "status", "#e": "error"},
+                          ExpressionAttributeValues={":f": "failed", ":e": message})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+
+
 def janitor(event, context):
     t = now()
     gpu = describe_gpu()
@@ -1318,6 +1398,8 @@ def janitor(event, context):
                               ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":f": "failed", ":t": t})
             if task.get("kind") == "transcribe":
                 fail_transcription(task["source_id"], "Nota çıkarma zaman aşımına uğradı, tekrar deneyin")
+            elif task.get("kind") == "accompany":
+                fail_accompaniment(task["source_id"], task["id"], "Eşlik zaman aşımına uğradı, tekrar deneyin")
             else:
                 table.update_item(Key={"id": task["job_id"]}, UpdateExpression="SET stems_status = :f, stems_error = :e",
                                   ExpressionAttributeValues={":f": "failed", ":e": "Vokal ayırma zaman aşımına uğradı, tekrar deneyin"})

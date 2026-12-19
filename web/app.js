@@ -636,6 +636,7 @@ function renderSources() {
     if (item.importing && item.transcribe_status === "failed") more.open = true;   // the error and "Tekrar dene"
     if ((source && source.id === item.id && source.design_id) || node.classList.contains("editing") || (designForm && designForm.sourceId === item.id)) more.open = true;
     renderDesigns(node.querySelector(".designs"), item);
+    renderAccompaniments(node, item);
     // Do not overwrite what is being typed while the library refreshes.
     if (!node.classList.contains("editing")) {
       node.querySelector(".src-style").value = item.style || "";
@@ -679,6 +680,129 @@ function renderSources() {
       } catch (error) { report(error); }
     };
     return node;
+  }));
+}
+
+// Eşlik (Magenta RealTime 3): the model listens to the recording and plays bass / drums / other
+// along with it. The recording never comes back mixed in: one WAV per part, lined up with the
+// recording (same start, same length), to lay next to the take in any editor.
+const ACCOMPANY_PARTS = [["bass", "Bas"], ["drums", "Davul"], ["other", "Diğer (ped, gitar, klavye)"]];
+const ACCOMPANY_ROLE_TEXT = { bass: "bas", drums: "davul", other: "diğer" };
+const accompanyRoleText = (role) => role.split("+").map((r) => ACCOMPANY_ROLE_TEXT[r] || r).join(" + ");
+const accompanying = (item) => (item.accompaniments || []).some((a) => ["queued", "running"].includes(a.status));
+const accompanyOpen = new Set();      // source ids whose eşlik panel is open
+const accompanyDraft = new Map();     // source id -> { prompt, parts, separate }: kept across redraws
+
+function renderAccompaniments(node, item) {
+  const list = item.accompaniments || [];
+  const box = node.querySelector(".accompany");
+  const button = node.querySelector(".accompany-btn");
+  const open = accompanyOpen.has(item.id) || accompanying(item);
+  button.disabled = !!item.importing;
+  button.onclick = () => {
+    if (accompanyOpen.has(item.id)) accompanyOpen.delete(item.id); else accompanyOpen.add(item.id);
+    renderSources();
+  };
+  button.classList.toggle("active", open);
+  box.classList.toggle("hidden", !open);
+  if (!open) return;
+  if (!accompanyDraft.has(item.id)) accompanyDraft.set(item.id, { prompt: "", parts: ["bass", "drums", "other"], separate: true });
+  const draft = accompanyDraft.get(item.id);
+  // Keep the form while it is being filled in; redraw only the results.
+  let form = box.querySelector("form");
+  if (!form) {
+    form = el("form", "accompany-form");
+    const prompt = el("input", "accompany-prompt");
+    prompt.type = "text";
+    prompt.maxLength = 300;
+    prompt.placeholder = "Stil (İngilizce daha iyi): acoustic guitar, warm bass, soft brushed drums";
+    prompt.value = draft.prompt;
+    prompt.oninput = () => { draft.prompt = prompt.value; };
+    const parts = el("div", "accompany-parts");
+    for (const [role, label] of ACCOMPANY_PARTS) {
+      const check = el("label", "check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = draft.parts.includes(role);
+      input.onchange = () => { draft.parts = ACCOMPANY_PARTS.map(([r]) => r).filter((r) => r === role ? input.checked : draft.parts.includes(r)); };
+      check.append(input, ` ${label}`);
+      parts.append(check);
+    }
+    const separate = el("label", "check");
+    const sepInput = el("input");
+    sepInput.type = "checkbox";
+    sepInput.checked = draft.separate;
+    sepInput.onchange = () => { draft.separate = sepInput.checked; };
+    separate.title = "Açık: her parça ayrı geçişte çalınır, ayrı dosya olur (karışımda tam kontrol). Kapalı: seçilenler birlikte, tek dosyada çalınır (birbirine daha sıkı oturur).";
+    separate.append(sepInput, " Her parça ayrı dosya");
+    parts.append(separate);
+    const make = el("button", "btn primary small", null, "Eşlik üret");
+    make.type = "submit";
+    const note = el("div", "hint muted small");
+    note.innerHTML = "Sesin çıktıya karışmaz: her parça ayrı WAV, kayıtla aynı anda başlar ve aynı uzunluktadır. Model: "
+      + "<a href=\"https://github.com/magenta/magenta-realtime\" target=\"_blank\" rel=\"noopener\">Magenta RealTime 3</a> (Google DeepMind, CC BY 4.0).";
+    form.append(prompt, parts, make, note);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (!draft.prompt.trim()) { report(new Error("Eşlik için stil yazın")); return; }
+      if (!draft.parts.length) { report(new Error("En az bir parça seçin")); return; }
+      const roles = draft.separate ? draft.parts : [draft.parts.join("+")];
+      make.disabled = true;
+      try {
+        const result = await api(`/sources/${item.id}/accompany`, { method: "POST",
+          body: JSON.stringify({ prompt: draft.prompt.trim(), roles, stop_gpu: $("stop-gpu").checked }) });
+        sources = sources.map((s) => (s.id === item.id ? result.source : s));
+        renderSources();
+        refresh();
+      } catch (error) { report(error); }
+      make.disabled = false;
+    };
+    box.append(form, el("div", "accompany-list"));
+  }
+  form.querySelector("button[type=submit]").disabled = accompanying(item);
+  const results = box.querySelector(".accompany-list");
+  const existing = new Map([...results.children].map((row) => [row.dataset.key, row]));
+  results.replaceChildren(...list.slice().reverse().map((a) => {
+    const key = `${a.id}:${a.status}:${a.files.length}`;
+    if (existing.has(key)) return existing.get(key);
+    const row = el("div", "accompany-item");
+    row.dataset.key = key;
+    const head = el("div", "accompany-head small");
+    const state = a.status === "succeeded" ? `Hazır${a.seconds ? ` · ${a.seconds} sn sürdü` : ""}`
+      : a.status === "failed" ? `Olmadı: ${a.error || "bilinmeyen hata"}`
+      : a.status === "running" ? (a.message || "Eşlik çalınıyor")
+      : `Sırada${gpu && gpu.gpu.state !== "running" ? " · GPU açılıyor (~3 dk)" : ""}`;
+    head.append(el("span", null, null, `«${a.prompt}» · ${a.roles.map(accompanyRoleText).join(", ")} · ${fmtAgo(a.at * 1000)}`),
+      el("span", `muted${a.status === "failed" ? " error" : ""}`, null, ` · ${state}`));
+    if (!["queued", "running"].includes(a.status)) {
+      const remove = Icons.set(el("button", "icon-btn danger"), "trash-2");
+      remove.type = "button";
+      remove.title = "Bu eşliği sil";
+      remove.onclick = async () => {
+        if (!confirm("Bu eşlik silinsin mi?")) return;
+        try {
+          const updated = await api(`/sources/${item.id}/accompany/${a.id}`, { method: "DELETE" });
+          sources = sources.map((s) => (s.id === item.id ? updated : s));
+          renderSources();
+        } catch (error) { report(error); }
+      };
+      head.append(remove);
+    }
+    row.append(head);
+    if (["queued", "running"].includes(a.status)) row.append(Object.assign(el("div", "progress indeterminate"), { innerHTML: "<div></div>" }));
+    for (const file of a.files) {
+      const line = el("div", "accompany-file");
+      const player = el("audio");
+      player.controls = true;
+      player.preload = "none";
+      player.src = file.url;
+      const link = Icons.set(el("a", "btn ghost small"), "download", "WAV");
+      link.href = file.url;
+      link.download = `${item.name} - eşlik ${accompanyRoleText(file.role)}.wav`;
+      line.append(el("span", "small", null, accompanyRoleText(file.role)), player, link);
+      row.append(line);
+    }
+    return row;
   }));
 }
 
@@ -2051,7 +2175,7 @@ async function refresh() {
     if (!passcode) return;
   }
   const busy = jobs.some((j) => ["queued", "running"].includes(j.status) || ["queued", "running"].includes(j.stems_status))
-    || sources.some(transcribing) || (gpu && gpu.gpu.state !== "stopped");
+    || sources.some(transcribing) || sources.some(accompanying) || (gpu && gpu.gpu.state !== "stopped");
   pollTimer = setTimeout(refresh, busy ? 4000 : 20000);
 }
 
