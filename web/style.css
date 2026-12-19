@@ -574,3 +574,17 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 #variants { width: 100%; }
 .model-row { margin-top: 0; }
 .model-row select { width: 100%; }
+
+/* Eşlik (Magenta RealTime): the form and the parts made for one recording. */
+.accompany { display: grid; gap: 8px; margin: 10px 0 4px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.accompany-form { display: grid; gap: 8px; }
+.accompany-form .accompany-prompt { width: 100%; }
+.accompany-form .btn { justify-self: start; }
+.accompany-parts { display: flex; gap: 12px; flex-wrap: wrap; }
+.accompany-list { display: grid; gap: 8px; }
+.accompany-item { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.accompany-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.accompany-head .icon-btn { margin-left: auto; }
+.accompany-file { display: grid; grid-template-columns: 4.5em 1fr auto; align-items: center; gap: 8px; }
+.accompany-file audio { width: 100%; height: 32px; }
+.accompany-btn.active { background: var(--panel-2); }
