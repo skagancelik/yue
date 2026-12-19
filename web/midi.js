@@ -270,11 +270,11 @@ const Midi = (() => {
 
   // Sung notes (seconds) as score notes { u0, dur, midi } on a grid of `grid` units, one at a time.
   // perUnit: seconds per unit; origin: the time of unit 0.
-  function snap(notes, { perUnit, origin, grid, breath }) {
+  function snap(notes, { perUnit, origin, grid, breath, pitch = Math.round }) {
     const out = [];
     let dropped = 0;
     for (const n of [...notes].sort((a, b) => a.t0 - b.t0)) {
-      let midi = Math.round(n.midi);
+      let midi = pitch(n.midi);
       while (midi < 36) midi += 12;
       while (midi > 96) midi -= 12;
       const a = Math.round((n.t0 - origin) / perUnit / grid) * grid;
@@ -299,6 +299,38 @@ const Midi = (() => {
     // Neighbours on the same pitch with no gap that came from one long note cut in two stay two notes
     // (repeated syllables are sung that way); nothing more to merge.
     return { notes: out, dropped };
+  }
+
+  // Sung pitches as notes of the song's key. A singer is rarely in tune with A=440: the whole
+  // recording's offset (the duration-weighted circular mean of how far each note is from its
+  // semitone) is taken off first. Then a note that rounds out of the key but was sung toward a
+  // note of the key (more than a fifth of a semitone that way) is that note of the key: a flat
+  // Ab is not a G. Minor keys keep their raised seventh (the leading tone). keyName: "Bbm", "Eb".
+  const PITCH_CLASS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  function keyScale(keyName) {
+    const m = /^([A-G])([#b]?)(m?)/.exec(keyName || "");
+    if (!m) return null;
+    const tonic = (PITCH_CLASS[m[1]] + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0) + 12) % 12;
+    const steps = m[3] ? [0, 2, 3, 5, 7, 8, 10, 11] : [0, 2, 4, 5, 7, 9, 11];
+    return new Set(steps.map((s) => (tonic + s) % 12));
+  }
+  function tuning(notes) {
+    let re = 0, im = 0;
+    for (const n of notes) {
+      const f = n.midi - Math.round(n.midi), w = n.t1 - n.t0;
+      re += w * Math.cos(TWO_PI * f); im += w * Math.sin(TWO_PI * f);
+    }
+    return re || im ? Math.atan2(im, re) / TWO_PI : 0;
+  }
+  function pitcher(notes, keyName) {
+    const offset = tuning(notes), scale = keyScale(keyName);
+    const pc = (m) => ((m % 12) + 12) % 12;
+    return (midi) => {
+      const v = midi - offset, r = Math.round(v), f = v - r;
+      if (!scale || scale.has(pc(r)) || Math.abs(f) <= 0.2) return r;
+      const toward = r + Math.sign(f);
+      return scale.has(pc(toward)) ? toward : r;
+    };
   }
 
   const BLANK = (bpm, key) => `X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=${bpm}\nV: Vocal clef=treble name="Vocal Melody" snm="Vocal"\nV: Ins clef=treble name="Ins Melody" snm="Inst."\nK:${key}\nV: Vocal\nZ|\nV: Ins\nZ|\n`;
@@ -346,7 +378,7 @@ const Midi = (() => {
     }
     const unit = SM.unitDenominator(model);
     const grid = Math.max(1, unit / 16), breath = Math.max(1, unit / 8);
-    const snapped = snap(notes, { perUnit, origin, grid, breath });
+    const snapped = snap(notes, { perUnit, origin, grid, breath, pitch: pitcher(notes, headerField(model, "K")) });
     // The template's grid stretched onto the recording plays at another tempo than its Q: says
     // (SheetSage2 writes a whole number: 125 for a song sung at 126.3, a second and more of drift
     // by the end): the score's Q: is the tempo the notes were put on.
@@ -424,7 +456,7 @@ const Midi = (() => {
     return { abc: out.abc, mode: "time", bpm: out.bpm, notes: out.notes, track: line.name, ins: false, report: out.report };
   }
 
-  return { parse, write, clock, fromScore, toScore, intoScore, melody, fitTempo, fitToTemplate, guessKey, snap };
+  return { parse, write, clock, fromScore, toScore, intoScore, melody, fitTempo, fitToTemplate, guessKey, snap, keyScale, tuning, pitcher };
 })();
 
 if (typeof module !== "undefined") module.exports = Midi;

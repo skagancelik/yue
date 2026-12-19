@@ -192,6 +192,19 @@ test("borrowChords puts another extraction's chords into an edited score by time
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes, ScoreModel.voiceLine(ScoreModel.parse(mine), "vocal").notes, "the notes stay");
 });
 
+test("evenMeter makes the smaller change: a short odd bar cut from a held note, a long one filled", () => {
+  const head = 'X:1\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n';
+  // A 3/8 bar after a note held over two bars with no rest: cut from the held note, not 5/8 added.
+  const short = ScoreModel.parse(head + 'V: Vocal\nc4d4|e8-|\nV: Ins\nZ2|\nV: Vocal\nM:3/8\ne3|\nV: Ins\nM:3/8\nZ|\nV: Vocal\nM:4/4\nf4g4|\nV: Ins\nM:4/4\nZ|\n');
+  const s = ScoreModel.evenMeter(short).model;
+  const notes = ScoreModel.voiceLine(s, "vocal").notes;
+  assert.deepStrictEqual(notes.map((n) => [n.u0, n.dur]), [[0, 4], [4, 4], [8, 8], [16, 4], [20, 4]]);
+  // A 3/4 bar: a quarter of rest added, not three quarters cut.
+  const long = ScoreModel.parse(head + 'V: Vocal\nc4d4|\nV: Ins\nZ|\nV: Vocal\nM:3/4\ne4z2|\nV: Ins\nM:3/4\nZ|\nV: Vocal\nM:4/4\nf4g4|\nV: Ins\nM:4/4\nZ|\n');
+  const l = ScoreModel.voiceLine(ScoreModel.evenMeter(long).model, "vocal").notes;
+  assert.deepStrictEqual(l.map((n) => [n.u0, n.dur]), [[0, 4], [4, 4], [8, 4], [16, 4], [20, 4]]);
+});
+
 test("tidy puts a phrase back on the beat and folds a lone 2/4 bar away, keeping every note", () => {
   const abc = "X:1\nL:1/32\nM:4/4\nQ:1/4=120\nK:C\n% verse\nV: Vocal\nF8E8F8z8|z2F8E8F8z6|Z|\nV: Ins\nZ3|\n"
     + "% chorus\nV: Vocal\nM:2/4\nc8d8|\nV: Ins\nM:2/4\nZ|\nV: Vocal\nM:4/4\n\"C\"e32|\nV: Ins\nM:4/4\nZ|\n";
@@ -710,6 +723,17 @@ test("sung notes go on a template's grid: its tempo, chords and Ins stay, its me
   assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["G", "C", "Em", "Em"]);
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "ins").notes.map((n) => [n.u0, n.dur]), [[56, 8]]);
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes.slice(0, 4).map((n) => [n.u0, n.midi]), [[0, 67], [4, 69], [8, 71], [16, 72]]);
+});
+
+test("sung pitches: the singer's tuning comes off, a note sung toward the key is the key's", () => {
+  // Sung 0.17 semitone flat throughout, in Bb minor; the Ab sung flatter still (G + 0.36).
+  const notes = [[70, 1], [72, 1], [73, 2], [67.36, 1], [65, 1], [69, 1], [70, 2]].map(([m, d], k) => ({ t0: k, t1: k + d, midi: m - 0.17 }));
+  const pitch = Midi.pitcher(notes, "Bbm");
+  assert.deepStrictEqual(notes.map((n) => pitch(n.midi)), [70, 72, 73, 68, 65, 69, 70]);   // A (69) stays: the leading tone
+  assert.ok(Math.abs(Midi.tuning(notes) + 0.17) < 0.06);
+  // A chromatic note sung on its pitch stays.
+  assert.strictEqual(Midi.pitcher([{ t0: 0, t1: 1, midi: 66 }, { t0: 1, t1: 2, midi: 67 }], "C")(66.05), 66);
+  assert.deepStrictEqual([...Midi.keyScale("Eb")].sort((a, b) => a - b), [0, 2, 3, 5, 7, 8, 10]);
 });
 
 test("an unquantized MIDI file comes into the open score by time, on its grid", () => {

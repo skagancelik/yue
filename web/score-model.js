@@ -923,6 +923,13 @@ const ScoreModel = (() => {
     let at = 0;
     for (const [a, z] of busy) { if (a > at) silent.push([at, a]); at = Math.max(at, z); }
     if (total > at) silent.push([at, total]);
+    // Held spans: from a beat (or half the way) after a note starts to the next start in either voice.
+    const onsets = [...new Set([...lines.vocal, ...lines.ins].map((n) => n.u0))].sort((a, b) => a - b);
+    const beat = unit / 4;
+    const held = onsets.map((o, k) => {
+      const next = k + 1 < onsets.length ? onsets[k + 1] : Math.max(...[...lines.vocal, ...lines.ins].filter((n) => n.u0 === o).map((n) => n.u0 + n.dur));
+      return [o + Math.max(beat, Math.ceil((next - o) / 2)), next];
+    }).filter(([a, z]) => z > a);
     const edits = [];   // { at, by }: by < 0 cuts [at, at - by), by > 0 adds rests at `at`
     let fixed = 0;
     for (let b = 0; b < units.length; b++) {
@@ -930,15 +937,21 @@ const ScoreModel = (() => {
       let e = b;
       while (e + 1 < units.length && units[e + 1] !== m) e++;
       const from = starts[b], to = starts[e] + units[e], r = (to - from) % m;
+      const lo = b > 0 ? from - units[b - 1] : from, hi = Math.min(total, to + m);
       b = e;
       if (!r) continue;
       fixed++;
-      // Cut silence nearest to the odd bars (from the bar before them to the bar after), or else
-      // add rests where both voices are silent, never inside a note.
-      const lo = b > 0 ? from - units[b - 1] : from, hi = Math.min(total, to + m);
+      // The smaller change wins, so what follows stays as near to the recording as it can: an odd
+      // bar shorter than half a bar is cut (3/8 in 4/4), a longer one filled up (3/4 in 4/4).
+      // A cut takes silence of both voices nearest to the odd bars (from the bar before them to
+      // the bar after), else the tail of a long held note (no note starts inside it; the note
+      // keeps at least a beat and half of its length): there the singer took a shorter pause than
+      // the meter has. Filling adds rests before the nearest note start, or holds a note longer.
       const near = (x, y) => Math.abs(x[1] - from) - Math.abs(y[1] - from);
-      const cut = silent.map(([a, z]) => [Math.max(a, lo), Math.min(z, hi)]).filter(([a, z]) => z - a >= r).sort(near)[0];
-      const pad = [...silent, [total, total]].sort(near)[0];
+      const fit = (spans) => spans.map(([a, z]) => [Math.max(a, lo), Math.min(z, hi)]).filter(([a, z]) => z - a >= r).sort(near)[0];
+      const cut = r <= m - r ? fit(silent) || fit(held) : null;
+      const inside = (spans) => spans.filter(([a, z]) => z >= lo && a <= hi).sort(near)[0];
+      const pad = inside(silent) || inside(held) || [...silent, [total, total]].sort(near)[0];
       edits.push(cut ? { at: cut[1] - r, by: -r } : { at: pad[1], by: m - r });
     }
     const metered = model.bars.some((bar) => bar.meter);
@@ -961,7 +974,7 @@ const ScoreModel = (() => {
       if (bar.key) into.key = bar.key;
     });
     let out = { header: model.header, bars };
-    for (const voice of VOICES) out = writeLine(out, voice, lines[voice].map((n) => ({ ...n, u0: f(n.u0) })));
+    for (const voice of VOICES) out = writeLine(out, voice, lines[voice].map((n) => ({ ...n, u0: f(n.u0), dur: f(n.u0 + n.dur) - f(n.u0) })));
     out = placeChords(out, chordLine(model).map((c) => ({ ...c, u: f(c.u) })));
     return { model: out, fixed, barMap };
   }
