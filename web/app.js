@@ -793,10 +793,11 @@ function renderAccompaniments(node, item) {
     if (a.files.length) {
       // One play button for the recording and every part together, in time (the parts are made
       // lined up with it), with a volume and a mute per track; each part downloads as its own WAV.
-      const tracks = [{ name: "Kayıt (sesin)", url: item.url },
-        ...a.files.map((file) => ({ name: accompanyRoleText(file.role), url: file.url,
+      const ext = (item.url.split("?")[0].match(/\.([a-z0-9]+)$/i) || [, "m4a"])[1];
+      const tracks = [{ name: "Kayıt (sesin)", url: item.url, file: `${item.name} - kayıt.${ext}` },
+        ...a.files.map((file) => ({ name: accompanyRoleText(file.role), url: file.url, download: file.download_url,
           file: `${item.name} - eşlik ${accompanyRoleText(file.role)}.wav` }))];
-      row.append(Mixer.create(tracks, { el, Icons, onError: report }));
+      row.append(Mixer.create(tracks, { el, Icons, onError: report, zipName: `${item.name} - eşlik (${a.prompt}).zip` }));
     }
     return row;
   }));

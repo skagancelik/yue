@@ -5,6 +5,7 @@ global.ScoreModel = require("../web/score-model.js");
 global.LyricsLayout = require("../web/lyrics-layout.js");
 global.Timeline = require("../web/timeline.js");
 global.Align = require("../web/align.js");
+const Mixer = require("../web/mixer.js");
 global.Voicing = require("../web/voicing.js");
 global.Arrange = require("../web/arrange.js");
 const Midi = require("../web/midi.js");
@@ -853,6 +854,11 @@ test("autoAlign leaves the hummed phrases out, unless a line has no hissing lett
   assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics, { hummed })), [0, 1, 4, 5]);
   // Without the recording the lines fill the phrases in order.
   assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics)), [0, 1, 2, 3]);
+});
+
+test("Mixer's ZIP checksums are CRC-32", () => {
+  assert.strictEqual(Mixer.crc32(new TextEncoder().encode("123456789")), 0xcbf43926);
+  assert.strictEqual(Mixer.crc32(new Uint8Array(0)), 0);
 });
 
 let failed = 0;

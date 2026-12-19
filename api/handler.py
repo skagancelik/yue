@@ -670,7 +670,7 @@ def public_source(source):
     for key in ("transcribe_status", "transcribe_message", "transcribe_error", "transcribed_at", "lyrics_layout"):
         out[key] = source.get(key)
     out["tracks"] = source.get("tracks") or []
-    out["accompaniments"] = [public_accompaniment(a) for a in accompaniments(source)]
+    out["accompaniments"] = [public_accompaniment(a, source.get("name") or "kayit") for a in accompaniments(source)]
     return out
 
 
@@ -679,12 +679,20 @@ def accompaniments(source):
     return sorted((source.get("accompaniments") or {}).values(), key=lambda a: int(a.get("at") or 0))
 
 
-def public_accompaniment(item):
+ACCOMPANY_ROLE_TEXT = {"bass": "bas", "drums": "davul", "other": "diğer"}
+
+
+def public_accompaniment(item, source_name):
     out = {k: item.get(k) for k in ("id", "prompt", "status", "message", "error")}
     out["roles"] = list(item.get("roles") or [])
     out["at"] = int(item.get("at") or 0)
     out["seconds"] = int(item["seconds"]) if item.get("seconds") is not None else None
-    out["files"] = [{"role": f["role"], "url": presign_get(f["key"])} for f in item.get("files") or []]
+    # url plays it; download_url saves it under a readable name (the browser ignores the link's
+    # `download` name for another origin and would open the WAV instead).
+    role_text = lambda role: " + ".join(ACCOMPANY_ROLE_TEXT.get(r, r) for r in role.split("+"))
+    out["files"] = [{"role": f["role"], "url": presign_get(f["key"]),
+                     "download_url": presign_get(f["key"], f"{source_name} - eşlik {role_text(f['role'])}.wav")}
+                    for f in item.get("files") or []]
     return out
 
 
