@@ -10,6 +10,9 @@ set -euo pipefail
 # (a generation never changes) and md5. Bump deliberately, together.
 MRT_REF=2adbefaa4d312f8f795deb201d239560e58370eb   # magenta-realtime main, 2026-12-10 (magenta-rt 3.0.0)
 MLX_VERSION=0.32.1                                 # the version magenta-rt[mlx] pins
+# MLX compiles its CUDA kernels at run time (NVRTC) and looks for the CUDA headers in
+# site-packages/nvidia/cuda_runtime/include, which mlx-cuda-12 does not pull in itself.
+CUDART_VERSION=12.9.79
 BUCKET=https://storage.googleapis.com/magenta-rt-public/magenta-rt-3
 # path  generation  md5
 FILES="
@@ -29,7 +32,7 @@ resources/spectrostream/spectrostream_encoder_step_state.safetensors 17967545208
 "
 YUE=/opt/yue
 MRT=$YUE/mrt
-STAMP="$MRT_REF mlx==$MLX_VERSION $(echo $FILES | md5sum | cut -c1-12)"
+STAMP="$MRT_REF mlx==$MLX_VERSION cudart==$CUDART_VERSION $(echo $FILES | md5sum | cut -c1-12)"
 export PATH=/usr/local/bin:$PATH
 
 if [ "$(cat $MRT/.installed 2>/dev/null)" = "$STAMP" ]; then
@@ -49,7 +52,8 @@ rm -rf $MRT/.venv
 uv venv -q --python 3.12 $MRT/.venv
 UV_CACHE_DIR=$YUE/uv-cache uv pip install -q --python $MRT/.venv/bin/python \
   "magenta-rt @ git+https://github.com/magenta/magenta-realtime@$MRT_REF" \
-  "mlx[cuda12]==$MLX_VERSION" "sequence-layers[mlx]>=0.3" flax typing_extensions soundfile
+  "mlx[cuda12]==$MLX_VERSION" "nvidia-cuda-runtime-cu12==$CUDART_VERSION" \
+  "sequence-layers[mlx]>=0.3" flax typing_extensions soundfile
 rm -rf $YUE/uv-cache
 
 # ~3.4 GB: the model as exported for MLX, MusicCoCa (style text -> tokens) and SpectroStream.
@@ -66,12 +70,15 @@ echo "$FILES" | while read -r path generation md5; do
   fi
 done
 
-# The CUDA backend must be there: on the CPU the exported model does not even load.
+# The CUDA backend must be there (on the CPU the exported model does not even load), and it must
+# compile kernels: a fused (compiled) op goes through NVRTC and the CUDA headers, as the model does.
 MAGENTA_HOME=$MRT/home $MRT/.venv/bin/python -c "
 import mlx.core as mx
 assert mx.cuda.is_available(), 'MLX CUDA backend not available'
+y = mx.compile(lambda x: mx.sin(x) * 2 + mx.exp(-x))(mx.ones((64,), dtype=mx.bfloat16))
+mx.eval(y)
 from magenta_rt import MagentaRTA2AMlxfn
-print('mlx', mx.__version__, mx.default_device())"
+print('mlx', mx.__version__, mx.default_device(), 'jit ok')"
 
 echo "$STAMP" > $MRT/.installed
 rm -f $MRT/.failed
