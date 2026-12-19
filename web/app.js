@@ -790,17 +790,13 @@ function renderAccompaniments(node, item) {
     }
     row.append(head);
     if (["queued", "running"].includes(a.status)) row.append(Object.assign(el("div", "progress indeterminate"), { innerHTML: "<div></div>" }));
-    for (const file of a.files) {
-      const line = el("div", "accompany-file");
-      const player = el("audio");
-      player.controls = true;
-      player.preload = "none";
-      player.src = file.url;
-      const link = Icons.set(el("a", "btn ghost small"), "download", "WAV");
-      link.href = file.url;
-      link.download = `${item.name} - eşlik ${accompanyRoleText(file.role)}.wav`;
-      line.append(el("span", "small", null, accompanyRoleText(file.role)), player, link);
-      row.append(line);
+    if (a.files.length) {
+      // One play button for the recording and every part together, in time (the parts are made
+      // lined up with it), with a volume and a mute per track; each part downloads as its own WAV.
+      const tracks = [{ name: "Kayıt (sesin)", url: item.url },
+        ...a.files.map((file) => ({ name: accompanyRoleText(file.role), url: file.url,
+          file: `${item.name} - eşlik ${accompanyRoleText(file.role)}.wav` }))];
+      row.append(Mixer.create(tracks, { el, Icons, onError: report }));
     }
     return row;
   }));
