@@ -585,6 +585,10 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 .accompany-item { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
 .accompany-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .accompany-head .icon-btn { margin-left: auto; }
-.accompany-file { display: grid; grid-template-columns: 4.5em 1fr auto; align-items: center; gap: 8px; }
-.accompany-file audio { width: 100%; height: 32px; }
+.mixer { display: grid; gap: 6px; }
+.mixer-bar { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 10px; }
+.mixer-seek { width: 100%; accent-color: var(--accent, #ff6a1a); }
+.mixer-time { font-variant-numeric: tabular-nums; min-width: 6.5em; text-align: right; }
+.mixer-track { display: grid; grid-template-columns: 9em 1fr 5.5em; align-items: center; gap: 10px; }
+.mixer-volume { width: 100%; accent-color: var(--accent, #ff6a1a); }
 .accompany-btn.active { background: var(--panel-2); }
