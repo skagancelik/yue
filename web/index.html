@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Serkanify Studio</title>
   <link rel="icon" type="image/png" href="serkanify-icon.png">
-  <link rel="apple-touch-icon" href="serkanify-icon.png">
+  <link rel="apple-touch-icon" href="app-icon-180.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-title" content="Serkanify">
   <meta name="theme-color" content="#0b0b10">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -42,6 +44,7 @@
       <span id="rec-unsaved-text"></span>
       <button type="button" id="rec-unsaved-open" class="btn primary small">Aç</button>
     </div>
+    <p id="offline" class="rec-unsaved hidden" role="status">İnternet bağlantısı yok. Ses kaydedebilirsin; kayıt bu cihazda durur, bağlantı gelince saklarsın.</p>
     <p id="youtube-notice" class="rec-unsaved hidden" role="status"></p>
 
     <div class="shell" id="shell">

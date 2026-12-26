@@ -10,6 +10,7 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `api/handler.py` | Tek Lambda: API + janitor (DynamoDB `yue-jobs`, S3, EC2 başlat/durdur) |
 | `worker/` | GPU kutusu: `agent.py` işleri Turbo'ya (`/v1/jobs`, `/v1/covers`) yollar; `setup.sh` sürücü/venv/model (idempotent); `turbo.env` YuE2-Turbo ayarları |
 | `web/recorder.js` | Ses kaydet: tam ekran kayıt (mobil öncelikli), her saniye IndexedDB'ye yazılır; bitince ad, şarkı (yeni/mevcut) ve YouTube sorulur, normal kayıt (source, `recorded`) olur |
+| `web/manifest.json` + `web/sw.js` | Ana ekrana eklenen uygulama. `sw.js` önce ağ, ağ yoksa kopya; `index.html`'e eklenen her dosya `SHELL` listesine de girer (test denetler) |
 | `publish/` | `yue-publish` Lambda'sı: kaydın süresini/arama dizinini yazar, siyah zeminde adı yazan MP4 yapar (statik ffmpeg + libass; bu derlemede `drawtext` yok), YouTube'a **liste dışı** yükler. `build.sh` paketi hazırlar (terraform'dan önce). API işi S3'e `publish/<source id>` yazarak verir: yetki sınırı rolün Lambda çağırmasına izin vermiyor. OAuth sırrı ve yenileme anahtarı `private/youtube-oauth.json`'da |
 | `web/midi.js` | MIDI oku/yaz, skoru MIDI'ye (editörde "MIDI indir"), MIDI'yi Vocal'a ("MIDI'den nota"), saniyedeki notaları vuruş ızgarasına (`toScore`: tempo/vuruş uydurma ya da SheetSage2 notasına hizalama) |
 | `worker/voice_notes.py` + `voice-score.js` + `setup-voice.sh` | Ses modeli GAME (openvpi, ONNX, CPU): söylenen/mırıldanan notalar; SheetSage2'nin ızgarasına oturtulup en yeni çıkarma olur |

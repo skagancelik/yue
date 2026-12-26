@@ -9,6 +9,7 @@ const Recorder = (() => {
   const FORMATS = ["audio/mp4;codecs=mp4a.40.2", "audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"];
   const MAX_BYTES = 39 * 1024 * 1024;   // the studio takes 40 MB
   const BITRATE = 160000;
+  const SILENT_START = 6;               // seconds without a first chunk (one comes every second)
 
   const pickFormat = (supported) => FORMATS.find(supported) || "";
   const baseType = (mime) => (mime || "audio/webm").split(";")[0].trim().toLowerCase();
@@ -70,8 +71,12 @@ const Recorder = (() => {
   const seconds = () => take.seconds + (live && live.since ? (performance.now() - live.since) / 1000 : 0);
   const record = () => ({ id: take.id, started: take.started, mime: take.mime, seconds: seconds(), touched: Date.now(), folder: take.folder });
 
+  // From the home screen there are no site settings: iOS asks again when the app is opened anew.
+  const installed = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  const RESTART = "uygulamayı uygulama değiştiriciden yukarı kaydırıp kapat, yeniden aç";
   const MIC_ERRORS = {
-    NotAllowedError: "Mikrofon izni verilmedi. Tarayıcının site ayarlarından studio.serkanify.com için mikrofona izin ver, sonra tekrar dene.",
+    NotAllowedError: installed ? `Mikrofon açılamadı. Bir kez ${RESTART} ve sorulduğunda mikrofona izin ver.`
+      : "Mikrofon izni verilmedi. Tarayıcının site ayarlarından studio.serkanify.com için mikrofona izin ver, sonra tekrar dene.",
     NotFoundError: "Mikrofon bulunamadı.",
     NotReadableError: "Mikrofonu başka bir uygulama kullanıyor. Onu kapatıp tekrar dene.",
   };
@@ -108,6 +113,7 @@ const Recorder = (() => {
         parts.push(event.data);
         bytes += event.data.size;
         const at = n++;
+        if (!at && live) $("rec-warn").textContent = "";
         if (bytes > MAX_BYTES && recorder.state !== "inactive") {
           $("rec-review-note").textContent = "Kayıt 40 MB sınırına ulaştığı için durduruldu.";
           stop();
@@ -132,7 +138,12 @@ const Recorder = (() => {
       live = { recorder, stream, since: performance.now() };
       $("rec-review-note").textContent = "";
       show("recording");
-      live.timer = setInterval(() => { $("rec-time").textContent = clock(seconds()); }, 200);
+      live.timer = setInterval(() => {
+        $("rec-time").textContent = clock(seconds());
+        // iOS home screen apps sometimes start a recorder that never delivers anything.
+        if (!n && seconds() > SILENT_START) $("rec-warn").textContent = installed ? `Ses gelmiyor, bu kayıt boş kalabilir. Kaydı bitir, ${RESTART}.` : "Ses gelmiyor, bu kayıt boş kalabilir. Kaydı bitirip sayfayı yenile.";
+      }, 200);
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       watchLevel(stream);
       keepAwake();
     } catch (error) {
