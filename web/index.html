@@ -2,10 +2,12 @@
 <html lang="tr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Serkanify Studio</title>
   <link rel="icon" type="image/png" href="serkanify-icon.png">
-  <link rel="apple-touch-icon" href="serkanify-icon.png">
+  <link rel="apple-touch-icon" href="app-icon-180.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-title" content="Serkanify">
   <meta name="theme-color" content="#0b0b10">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -20,6 +22,7 @@
       <input id="passcode" type="password" placeholder="Şifre" autocomplete="current-password" required>
       <button class="btn primary" type="submit">Giriş</button>
       <p id="login-error" class="error"></p>
+      <a class="muted small" href="gizlilik.html">Gizlilik</a>
     </form>
   </div>
 
@@ -30,11 +33,19 @@
         <button type="button" class="topnav-item" data-top="folders"><i data-icon="folder"></i> Şarkılarım</button>
         <button type="button" class="topnav-item" data-top="liked"><span class="heart"><i data-icon="heart"></i></span> Beğendiklerim<span id="liked-count" class="nav-count"></span></button>
       </nav>
+      <button type="button" class="btn primary small rec-top" data-record="new" title="Aklına gelen besteyi mikrofonla kaydet"><i data-icon="mic"></i> Ses kaydet</button>
       <div class="gpu">
         <span id="gpu-pill" class="pill"><span class="dot"></span><span id="gpu-text">…</span></span>
         <button id="gpu-stop" class="btn ghost small hidden" title="GPU'yu şimdi kapat">GPU'yu kapat</button>
       </div>
     </header>
+
+    <div id="rec-unsaved" class="rec-unsaved hidden">
+      <span id="rec-unsaved-text"></span>
+      <button type="button" id="rec-unsaved-open" class="btn primary small">Aç</button>
+    </div>
+    <p id="offline" class="rec-unsaved hidden" role="status">İnternet bağlantısı yok. Ses kaydedebilirsin; kayıt bu cihazda durur, bağlantı gelince saklarsın.</p>
+    <p id="youtube-notice" class="rec-unsaved hidden" role="status"></p>
 
     <div class="shell" id="shell">
     <aside class="sidebar">
@@ -159,7 +170,9 @@
         <div id="sources-block" class="block hidden">
           <div class="block-head">
             <div class="block-actions">
+              <button type="button" class="btn primary small" data-record="song" title="Bu şarkıya mikrofonla yeni bir kayıt ekle"><i data-icon="mic"></i> Ses kaydet</button>
               <button type="button" id="source-upload" class="btn ghost small" title="Ses ya da video dosyası (videonun sesi alınır)"><i data-icon="upload"></i> Kayıt yükle</button>
+              <button type="button" id="youtube-account" class="btn ghost small" title="Kayıtların yükleneceği YouTube hesabı"><i data-icon="youtube"></i> YouTube hesabı</button>
               <button type="button" id="youtube-open" class="btn ghost small" title="Kendi YouTube videonun (liste dışı olanlar da) sesini al, melodisini notaya çıkar"><i data-icon="youtube"></i> YouTube'dan al</button>
             </div>
             <input id="source-file" type="file" multiple hidden accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.ogg,.opus,.aac,.webm,.aiff,.mp4,.mov">
@@ -169,11 +182,11 @@
             <button type="submit" id="youtube-go" class="btn primary small">Al ve notaya çıkar</button>
             <button type="button" id="youtube-cancel" class="btn ghost small">Vazgeç</button>
             <button type="button" id="youtube-mine" class="btn ghost small" title="YouTube hesabına Google ile giriş yap, videolarını listele (liste dışı olanlar da)"><i data-icon="youtube"></i> Videolarım</button>
-            <p class="muted small">En kolayı <b>Videolarım</b>: seçtiğin video Google'ın resmi dışa aktarmasıyla (Data Portability) gelir, çerez gerekmez; Google arşivi hazırlarken birkaç dakika (bazen daha uzun) bekletebilir. Bağlantı yapıştırmak ise YouTube ayarlarındaki çerezlerle çalışır. Ses gelince melodi notaya çıkarılır ve zaman çizelgesinde açılır.</p>
+            <p class="muted small">En kolayı <b>Videolarım</b>: bağlı kanalındaki video Google'ın resmi dışa aktarmasıyla (Data Portability) gelir, çerez gerekmez. Google arşivi dakikalar, bazen saatler içinde hazırlar; sayfayı kapatabilirsin. Bağlantı yapıştırmak ise aşağıdaki çerezlerle çalışır. Ses gelince melodi notaya çıkarılır ve zaman çizelgesinde açılır.</p>
             <p id="youtube-error" class="error small"></p>
             <div id="youtube-videos" class="youtube-videos hidden"></div>
             <details id="youtube-settings" class="advanced youtube-settings">
-              <summary>YouTube ayarları <span id="youtube-cookie-state" class="muted small"></span></summary>
+              <summary>Bağlantıyla alma (çerez) <span id="youtube-cookie-state" class="muted small"></span></summary>
               <label class="small">İndirme çerezleri (cookies.txt)
                 <span class="muted">Yalnız bağlantı yapıştırarak almak için. YouTube, sunucudan çerezsiz indirmeye izin vermiyor. YouTube'a giriş yapmışken tarayıcı eklentisiyle (ör. "Get cookies.txt LOCALLY") youtube.com çerezlerini dışa aktarıp buraya yükle. Mümkünse ayrı bir Google hesabı kullan; liste dışı videolar her hesapla iner.</span>
               </label>
@@ -181,11 +194,6 @@
                 <button type="button" id="youtube-cookies-pick" class="btn ghost small"><i data-icon="upload"></i> Çerez dosyası yükle</button>
                 <input id="youtube-cookies-file" type="file" hidden accept=".txt,text/plain">
                 <button type="button" id="youtube-cookies-delete" class="btn ghost small danger hidden">Çerezleri sil</button>
-              </div>
-              <label class="small" for="youtube-client-id">Google OAuth istemci kimliği ("Videolarım" listesi için)</label>
-              <div class="youtube-row">
-                <input id="youtube-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="1234…-abc….apps.googleusercontent.com">
-                <button type="button" id="youtube-client-save" class="btn ghost small">Kaydet</button>
               </div>
               <p id="youtube-settings-msg" class="muted small"></p>
             </details>
@@ -213,9 +221,12 @@
           <input id="first-folder-name" type="text" maxlength="80" placeholder="Örn. Gitmek Zor" required>
           <button class="btn primary" type="submit">Oluştur</button>
         </form>
+        <p class="muted small">ya da aklındaki besteyi hemen söyle:</p>
+        <button type="button" class="btn ghost" data-record="new"><i data-icon="mic"></i> Ses kaydet</button>
       </section>
     </main>
     </div>
+    <button type="button" class="rec-fab" data-record="new"><i data-icon="mic"></i> Ses kaydet</button>
   </div>
 
   <template id="source-tpl">
@@ -229,10 +240,14 @@
       <div class="note source-note hidden"></div>
       <div class="source-actions">
         <button type="button" class="btn small primary use" title="Bu kayıtla düzenle: melodi kayıttan alınır, sözler otomatik yerleşir"><i data-icon="headphones"></i> Bununla düzenle</button>
+        <button type="button" class="btn small ghost accompany-btn" title="Magenta RealTime kaydı dinleyip bas, davul ya da diğer çalgıları çalar; sesin çıktıya karışmaz, her parça ayrı dosya"><i data-icon="guitar"></i> Eşlik üret</button>
+        <button type="button" class="btn small ghost youtube-send" title="Siyah zeminde adı yazan bir video olarak kanalına liste dışı yükle"><i data-icon="youtube"></i> YouTube'a yükle</button>
         <span class="source-busy muted small hidden"></span>
         <span class="daw-spacer"></span>
         <button type="button" class="icon-btn danger remove" title="Kaydı sil"><i data-icon="trash-2"></i></button>
       </div>
+      <div class="source-youtube small hidden"></div>
+      <div class="accompany hidden"></div>
       <details class="advanced source-advanced">
         <summary>Gelişmiş</summary>
         <div class="source-score small hidden"></div>
@@ -308,6 +323,80 @@
       </div>
     </article>
   </template>
+
+  <dialog id="rec" class="rec" data-state="starting" aria-label="Ses kaydı">
+    <button type="button" id="rec-close" class="icon-btn rec-close" aria-label="Kapat"><i data-icon="x"></i></button>
+    <div class="rec-live">
+      <p class="rec-status" role="status"><span class="rec-on">Kaydediliyor</span><span class="rec-off">Duraklatıldı</span><span class="rec-wait">Mikrofon açılıyor…</span></p>
+      <div id="rec-time" class="rec-time">0:00</div>
+      <canvas id="rec-wave" class="rec-wave" aria-hidden="true"></canvas>
+      <p id="rec-warn" class="rec-warn small" role="status"></p>
+      <div class="rec-buttons">
+        <button type="button" id="rec-pause" class="rec-round"><span class="rec-on"><i data-icon="pause"></i></span><span class="rec-off"><i data-icon="mic"></i></span><small><span class="rec-on">Duraklat</span><span class="rec-off">Devam et</span></small></button>
+        <button type="button" id="rec-stop" class="rec-round rec-stop"><i data-icon="square"></i><small>Bitir</small></button>
+      </div>
+    </div>
+    <div class="rec-failed">
+      <p id="rec-error" class="rec-problem" role="alert"></p>
+      <button type="button" id="rec-retry" class="btn primary">Tekrar dene</button>
+    </div>
+    <form id="rec-form" class="rec-review">
+      <h2>Kaydı sakla <span id="rec-length" class="muted"></span></h2>
+      <p id="rec-review-note" class="rec-warn small"></p>
+      <audio id="rec-play" controls></audio>
+      <label class="field-label" for="rec-name">Kaydın adı</label>
+      <input id="rec-name" type="text" maxlength="200" autocomplete="off" enterkeyhint="done">
+      <label class="field-label" for="rec-song">Şarkı</label>
+      <select id="rec-song"></select>
+      <p id="rec-song-hint" class="muted small">Bu adla yeni bir şarkı açılır.</p>
+      <label id="rec-youtube-row" class="check"><input id="rec-youtube" type="checkbox"> <span>YouTube'a liste dışı yükle <span id="rec-youtube-channel" class="muted"></span></span></label>
+      <button type="button" id="rec-youtube-connect" class="btn ghost small"><i data-icon="youtube"></i> YouTube hesabını bağla</button>
+      <p id="rec-save-error" class="error" role="alert"></p>
+      <div class="progress rec-progress"><div id="rec-bar"></div></div>
+      <button type="submit" class="btn primary wide rec-save"><span class="rec-idle">Kaydet</span><span class="rec-busy">Kaydediliyor…</span></button>
+      <div class="rec-second">
+        <button type="button" id="rec-again" class="btn ghost">Baştan kaydet</button>
+        <button type="button" id="rec-delete" class="btn ghost danger">Sil</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="yt-account" class="modal yt-account">
+    <div class="modal-head">
+      <h3>YouTube hesabı</h3>
+      <button type="button" id="yt-account-close" class="icon-btn" aria-label="Kapat"><i data-icon="x"></i></button>
+    </div>
+    <div class="yt-body">
+      <p id="yt-state"></p>
+      <p class="muted small">Kayıtların siyah zeminde adı yazan bir video olarak kanalına liste dışı yüklenir. Liste dışı videoyu yalnız bağlantısı olan görür.</p>
+      <div class="youtube-row">
+        <button type="button" id="yt-connect" class="btn primary"><i data-icon="youtube"></i> <span>YouTube'a bağlan</span></button>
+        <button type="button" id="yt-disconnect" class="btn ghost danger hidden">Bağlantıyı kes</button>
+      </div>
+      <h4 class="yt-sub">Videolarını stüdyoya alma</h4>
+      <p class="muted small">"YouTube'dan al › Videolarım"dan seçtiğin video Google'ın resmi dışa aktarmasıyla (Data Portability) gelir. Google bunun için ayrı bir izin ister; izin sayfasında süre olarak <b>180 gün</b> seç. Google günde bir arşiv hazırlar (dakikalar, bazen saatler); bir arşiv o ana kadar yüklediğin bütün videoları kapsar.</p>
+      <p id="dp-state" class="small"></p>
+      <div class="youtube-row">
+        <button type="button" id="dp-connect" class="btn ghost"><i data-icon="download"></i> <span>Google arşiv izni ver</span></button>
+        <button type="button" id="dp-disconnect" class="btn ghost danger hidden">İzni kaldır</button>
+      </div>
+      <p id="yt-error" class="error small" role="alert"></p>
+      <details id="yt-setup" class="advanced">
+        <summary>Google kurulumu (bir kez)</summary>
+        <ol class="yt-steps small">
+          <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Google Cloud istemciler sayfasında</a> stüdyonun web istemcisini aç. "Authorized redirect URIs" altına <code id="yt-redirect"></code> ekle ve kaydet.</li>
+          <li>Aynı sayfada yeni bir istemci gizli anahtarı (client secret) oluştur, kopyala ve aşağıya yapıştır.</li>
+          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience sayfasında</a> "Publish app" de. Uygulama "Testing" durumunda kalırsa Google bağlantıyı 7 günde bir düşürür.</li>
+          <li>YouTube'a bağlan. Google "doğrulanmamış uygulama" derse Gelişmiş bölümünden devam et; uygulama senin.</li>
+        </ol>
+        <label class="field-label" for="yt-client-id">İstemci kimliği</label>
+        <input id="yt-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="1234…-abc….apps.googleusercontent.com">
+        <label class="field-label" for="yt-client-secret">İstemci gizli anahtarı</label>
+        <input id="yt-client-secret" type="password" autocomplete="off" spellcheck="false">
+        <button type="button" id="yt-save" class="btn ghost small">Kaydet</button>
+      </details>
+    </div>
+  </dialog>
 
   <dialog id="lyrics-modal" class="modal">
     <div class="modal-head">
@@ -503,6 +592,7 @@
   <script src="align.js"></script>
   <script src="arrange.js"></script>
   <script src="app.js"></script>
+  <script src="recorder.js"></script>
   <script src="daw.js"></script>
 </body>
 </html>

@@ -93,6 +93,12 @@ if ! bash $(dirname "$0")/setup-ace.sh; then
   echo "::warn:: ACE-Music kurulamadı; YuE2 ile üretim etkilenmez"
 fi
 
+# 8. Magenta RealTime 3 for "Eşlik üret" (accompaniment for a recording). Optional: without it only
+#    that button fails, with the reason.
+if ! bash $(dirname "$0")/setup-magenta.sh; then
+  echo "::warn:: Eşlik modeli (Magenta) kurulamadı; diğer işler etkilenmez"
+fi
+
 mkdir -p $YUE/data $YUE/work
 if [ ! -f $YUE/secret.env ]; then
   echo "YUE2_API_KEY=$(openssl rand -hex 32)" > $YUE/secret.env

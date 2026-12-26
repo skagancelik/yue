@@ -9,21 +9,25 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `web/` | Statik arayüz, derleme yok. `app.js` form/işler, `daw.js` + `timeline.js` zaman çizelgesi editörü, `score-model.js` ABC modeli, `lyrics-layout.js` hece yerleşimi, `arrange.js` YuE2'ye gidenin derlenmesi, `align.js` |
 | `api/handler.py` | Tek Lambda: API + janitor (DynamoDB `yue-jobs`, S3, EC2 başlat/durdur) |
 | `worker/` | GPU kutusu: `agent.py` işleri Turbo'ya (`/v1/jobs`, `/v1/covers`) yollar; `setup.sh` sürücü/venv/model (idempotent); `turbo.env` YuE2-Turbo ayarları |
+| `web/recorder.js` | Ses kaydet: tam ekran kayıt (mobil öncelikli), her saniye IndexedDB'ye yazılır; bitince ad, şarkı (yeni/mevcut) ve YouTube sorulur, normal kayıt (source, `recorded`) olur |
+| `web/manifest.json` + `web/sw.js` | Ana ekrana eklenen uygulama. `sw.js` önce ağ, ağ yoksa kopya; `index.html`'e eklenen her dosya `SHELL` listesine de girer (test denetler) |
+| `publish/` | `yue-publish` Lambda'sı: kaydın süresini/arama dizinini yazar, siyah zeminde adı yazan MP4 yapar (statik ffmpeg + libass; bu derlemede `drawtext` yok), YouTube'a **liste dışı** yükler. `build.sh` paketi hazırlar (terraform'dan önce). API işi S3'e `publish/<source id>` yazarak verir: yetki sınırı rolün Lambda çağırmasına izin vermiyor. OAuth sırrı ve yenileme anahtarı `private/youtube-oauth.json`'da |
 | `web/midi.js` | MIDI oku/yaz, skoru MIDI'ye (editörde "MIDI indir"), MIDI'yi Vocal'a ("MIDI'den nota"), saniyedeki notaları vuruş ızgarasına (`toScore`: tempo/vuruş uydurma ya da SheetSage2 notasına hizalama) |
 | `worker/voice_notes.py` + `voice-score.js` + `setup-voice.sh` | Ses modeli GAME (openvpi, ONNX, CPU): söylenen/mırıldanan notalar; SheetSage2'nin ızgarasına oturtulup en yeni çıkarma olur |
 | `infra/` | Terraform (eu-central-1) |
 | `tests/web.test.js` | Tarayıcısız web mantığı testleri |
-| `worker/setup-youtube.sh` + `agent.py` `fetch_youtube` | YouTube'dan al: bağlantıdaki videonun sesi GPU kutusunda yt-dlp (+ Deno) ile indirilir, kayıt olur, melodi çıkarılır, ilk tasarım editörde açılır. AWS'den çerezsiz indirme bot denetimine takılıyor (doğrulandı): bağlantı yolu studio'ya yüklenen cookies.txt ile çalışır. "Videolarım" ise Google Data Portability ile gelir (tarayıcı arşivi başlatıp izler, imzalı bağlantıları `PUT /api/sources/{id}/portability` ile verir, `fetch_portability` videoyu arşivden çıkarır). Yedek: video dosyası yükleme (tarayıcı sesini WAV'a çevirir) |
+| `worker/setup-youtube.sh` + `agent.py` `fetch_youtube` | YouTube'dan al: bağlantıdaki videonun sesi GPU kutusunda yt-dlp (+ Deno) ile indirilir, kayıt olur, melodi çıkarılır, ilk tasarım editörde açılır. AWS'den çerezsiz indirme bot denetimine takılıyor (doğrulandı): bağlantı yolu studio'ya yüklenen cookies.txt ile çalışır. "Videolarım" bağlı kanalı sunucudan listeler; seçilen video Google Data Portability ile gelir: ayrı, bir kerelik izin (ayrı OAuth isteği, 30/180 gün, refresh token `private/youtube-oauth.json`), arşivi sunucu ister ve janitor izler (`advance_portability`; Google günde bir arşiv verir, bir arşiv o ana kadarki tüm videoları kapsar), hazır olunca `fetch_portability` zip'ten HTTP aralıklarıyla yalnız seçilen videoyu okur. Yedek: video dosyası yükleme (tarayıcı sesini WAV'a çevirir) |
 | `worker/setup-ace.sh` + `ace.py` + `ace-serve.service` | İkinci şarkı modeli ACE-Music V1 Flash: `acemusic` programı (sabit sürüm + sha256), kendi Python ortamı, sabit HF revizyonlu ağırlıklar (`/opt/yue/ace`). Formdaki "Model" seçimi; `Arrange.forModel` isteği modele göre çevirir |
 | `web/voicing.js` | Kaydın kendisinden mırıltı/söz ayrımı: ünsüz (tıslama) olmayan ≥5 sn'lik sesli bölümler mırıltıdır; nota saniyeleri kayda perde eşleşmesiyle oturtulur (`fit`). Worker'da `prepare.js` kaydı (ffmpeg, 16 kHz) okuyup `Align.autoAlign`'a verir: mırıldanan yere söz konmaz |
+| `worker/setup-magenta.sh` + `accompany.py` | Eşlik: Magenta RealTime 3 (Google DeepMind, CC BY 4.0) kaydı dinleyip bas/davul/diğer çalar. Resmi MLX dışa aktarımı MLX'in CUDA arka ucuyla (`mlx[cuda12]`), kendi ortamı `/opt/yue/mrt`; dosyalar GCS'den sabit generation + md5. Kayıt çıktıya girmez: rol başına ayrı WAV, kayda hizalı (40 ms gecikme kesilir, aynı uzunluk). Kayıttaki "Eşlik üret" |
 | `worker/lyric_check.py` | Söz netliği: ayrılmış vokali Whisper'la dinler, sözlere harf harf yakınlığını puanlar (`setup-asr.sh` ayrı venv) |
 
 ## Doğrulama
 ```bash
 node tests/web.test.js
-python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && bash -n worker/setup-asr.sh
-python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/transcribe.py worker/voice_notes.py
-bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh
+python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && python3 tests/accompany_test.py && python3 tests/publish_test.py && bash -n worker/setup-asr.sh
+python3 -m py_compile api/handler.py publish/publish.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
+bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh publish/build.sh
 for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).

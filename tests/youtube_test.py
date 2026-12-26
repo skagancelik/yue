@@ -53,20 +53,79 @@ for broken in ["", "hello", line(".youtube.com", "PREF"), line(".example.com", "
     raise AssertionError(f"accepted: {broken[:60]}")
 print("youtube cookies: kept 3 of 4 lines, 5 broken files refused")
 
-# The Google archive links the browser hands over: only https links on Google's storage hosts.
-store = {"s": {"id": "s", "owner": handler.SOURCES, "portability_job": "job1", "key": "sources/s.m4a"}}
-calls = []
-handler.table = types.SimpleNamespace(get_item=lambda Key: {"Item": store.get(Key["id"])},
-                                      update_item=lambda **k: calls.append(k), put_item=lambda **k: calls.append(k))
-handler.public_source = lambda source: source
-handler.ensure_gpu = lambda quick=False: "pending"
-for urls in [[], ["http://storage.googleapis.com/a"], ["https://evil.com/a"], ["https://storage.googleapis.com.evil.com/a"], "x"]:
-    try:
-        handler.portability_ready("s", {"urls": urls})
-    except handler.HttpError:
-        continue
-    raise AssertionError(f"accepted: {urls}")
-handler.portability_ready("s", {"urls": ["https://storage.googleapis.com/bucket/a.zip?X-Goog-Signature=1",
-                                          "https://takeout-download.usercontent.google.com/x"]})
-assert any("portability_urls" in c.get("UpdateExpression", "") for c in calls), calls
-print("portability links: 5 refused, Google storage accepted")
+# The Google archive the studio follows on its own (advance_portability), with Google faked.
+T = 1_800_000_000
+settings = {"id": handler.YOUTUBE_SETTINGS, "archive_waiting": {"a"}}
+store = {handler.YOUTUBE_SETTINGS: settings,
+         "a": {"id": "a", "portability_wanted": True, "import_pending": True, "transcribe_status": "running", "published_at": T - 5000}}
+told, taken, google = {}, {}, []
+replies = []
+
+
+def update_item(Key, UpdateExpression, ExpressionAttributeValues=None, **_):
+    if UpdateExpression.startswith("DELETE archive_waiting"):
+        settings["archive_waiting"] -= ExpressionAttributeValues[":s"]
+
+
+def set_settings(fields, removes=()):
+    settings.update(fields)
+    for key in removes:
+        settings.pop(key, None)
+
+
+def fake_google(url, form=None, token=None, json_body=None):
+    google.append(url.rsplit("/", 1)[-1])
+    return replies.pop(0)
+
+
+handler.table = types.SimpleNamespace(get_item=lambda Key: {"Item": store.get(Key["id"])}, update_item=update_item)
+handler.now = lambda: T
+handler.set_youtube_settings = set_settings
+handler.portability_token = lambda: "tok"
+handler.google_json = fake_google
+handler.tell_source = lambda source, message, after=None: told.__setitem__(source["id"], (message, after))
+handler.take_from_archive = lambda source, urls: taken.__setitem__(source["id"], urls)
+handler.fail_portability = lambda source, message: told.__setitem__(source["id"], ("failed: " + message, None))
+
+replies.append((200, {"archiveJobId": "job1", "accessType": "ACCESS_TYPE_TIME_BASED"}))
+handler.advance_portability()
+assert google == ["portabilityArchive:initiate"] and settings["archive_state"] == "running" and settings["archive_at"] == T, settings
+assert "hazırlıyor" in told["a"][0], told
+
+T += 30   # too soon to ask Google again
+handler.advance_portability()
+assert google == ["portabilityArchive:initiate"], google
+
+T += 60
+replies.append((200, {"state": "IN_PROGRESS"}))
+handler.advance_portability()
+assert google[-1] == "portabilityArchiveState" and "a" not in taken
+
+T += 60
+replies.append((200, {"state": "COMPLETE", "urls": ["https://storage.googleapis.com/b/a.zip?sig=1", "https://evil.com/x.zip",
+                                                     "http://storage.googleapis.com/b/c.zip"]}))
+handler.advance_portability()
+assert taken == {"a": ["https://storage.googleapis.com/b/a.zip?sig=1"]} and settings["archive_state"] == "ready", (taken, settings)
+
+# A video uploaded after that archive waits for the next one: Google allows one a day.
+store["b"] = {"id": "b", "portability_wanted": True, "import_pending": True, "transcribe_status": "running", "published_at": T}
+store["a"]["portability_urls"] = taken["a"]
+settings["archive_waiting"] = {"a", "b"}
+calls_before = len(google)
+handler.advance_portability()
+assert settings["archive_waiting"] == {"b"} and told["b"][1] == settings["archive_at"] + handler.ARCHIVE_GAP_SECONDS, (settings, told)
+assert len(google) == calls_before, google
+
+# A day later the next archive is asked for; Google refusing means a retry an hour later.
+T = settings["archive_at"] + handler.ARCHIVE_GAP_SECONDS + 1
+replies.append((429, {"error": {"status": "RESOURCE_EXHAUSTED", "message": "once a day"}}))
+handler.advance_portability()
+assert google[-1] == "portabilityArchive:initiate" and told["b"][1] == T + 3600, told
+
+# Without Google's permission the video waits and says how to go on.
+def lost():
+    raise handler.PortabilityLost()
+handler.portability_token = lost
+handler.advance_portability()
+assert "izin" in told["b"][0], told
+print("portability archive: asked, followed, handed over, one a day, waits for permission")

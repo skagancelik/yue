@@ -5,6 +5,7 @@ Runs as root under systemd (yue-agent.service). Uses only system python3 +
 python3-boto3 + python3-requests so it works before the ML venv exists.
 """
 import difflib
+import io
 import json
 import os
 import shutil
@@ -46,7 +47,10 @@ TURBO_PYTHON = "/opt/yue/turbo/.venv/bin/python"
 ASR_PYTHON = "/opt/yue/asr/.venv/bin/python"
 ASR_TIMEOUT = 10 * 60         # well under a minute for a song on the GPU
 TRANSCRIBE_TIMEOUT = 20 * 60  # a few minutes on the GPU; the CPU fallback is much slower
-EXCLUSIVE = ("stems", "transcribe")   # these stop YuE2 to have the GPU to themselves and run alone
+EXCLUSIVE = ("stems", "transcribe", "accompany")   # these stop YuE2 to have the GPU to themselves and run alone
+MRT_PYTHON = "/opt/yue/mrt/.venv/bin/python"   # Magenta RealTime 3 (eşlik), installed by setup-magenta.sh
+MRT_INSTALLED = Path("/opt/yue/mrt/.installed")
+ACCOMPANY_TIMEOUT = 45 * 60   # up to 3 passes over a song; speed on the L4 not measured yet
 
 table = boto3.resource("dynamodb", region_name=REGION).Table(TABLE)
 s3 = boto3.client("s3", region_name=REGION)
@@ -96,7 +100,7 @@ def heartbeat():
     if busy:
         touch()
     fields.update(heartbeat_at=now(), last_activity_at=int(last_activity), active_jobs=len(active),
-                  ace_ready=ACE_INSTALLED.exists(), engine=engine or "none")
+                  ace_ready=ACE_INSTALLED.exists(), mrt_ready=MRT_INSTALLED.exists(), engine=engine or "none")
     try:
         fields["instance_type"] = imds("instance-type")
     except Exception:
@@ -250,6 +254,8 @@ def recover_orphans():
                     update_job(job["job_id"], stems_status="failed", stems_error="Sunucu iş sırasında durdu, tekrar deneyin")
                 if job.get("kind") == "transcribe":
                     update_source(job["source_id"], transcribe_status="failed", transcribe_error="Sunucu iş sırasında durdu, tekrar deneyin")
+                if job.get("kind") == "accompany":
+                    update_accompaniment(job["source_id"], job["id"], status="failed", error="Sunucu iş sırasında durdu, tekrar deneyin")
             else:
                 log("requeue orphan", job["id"])
                 update_job(job["id"], status="queued", stage="queued", message="Yeniden sırada", queue="q")
@@ -257,6 +263,8 @@ def recover_orphans():
                     update_job(job["job_id"], stems_status="queued", stems_message="Yeniden sırada")
                 if job.get("kind") == "transcribe":
                     update_source(job["source_id"], transcribe_status="queued", transcribe_message="Yeniden sırada")
+                if job.get("kind") == "accompany":
+                    update_accompaniment(job["source_id"], job["id"], status="queued", message="Yeniden sırada")
 
 
 def claim(job):
@@ -312,7 +320,11 @@ def process(job):
             score = s3.get_object(Bucket=BUCKET, Key=job["score_key"])["Body"].read().decode("utf-8")
             # Prepared from the recording on an earlier attempt: the lyrics and style made with it.
             lyrics, style = job.get("lyrics_sent") or lyrics, job.get("style_sent") or style
-        elif job.get("prepare"):
+        elif job.get("prepare") or (model == "ace" and job.get("source_id")):
+            # ACE-Music with no words to sing gets the recording prepared too (Arrange.fromRecording):
+            # an instrumental, its melody on the beat in one meter and played by the instrument voice
+            # over the song's chords. The raw extraction (odd 3/8 bars, off-beat starts, the melody
+            # in Vocal with nothing to sing) made it stumble.
             prepared = prepare_from_recording(job, work)
             if prepared:
                 score, lyrics, style, cot = prepared["abc"], prepared["lyrics"], prepared["style"], prepared["cot"]
@@ -641,14 +653,19 @@ def watched(command, what, output, **kwargs):
     return {"what": what, "started": time.time(), "process": process, "output": output}
 
 
-def wait_watched(run):
-    """Wait for a watched() process with the box's heartbeat; its output, or RuntimeError with its last line."""
+def wait_watched(run, timeout=TRANSCRIBE_TIMEOUT, beat=None):
+    """Wait for a watched() process with the box's heartbeat; its output, or RuntimeError with its last line.
+    `beat`, if given, is called about once a minute (to keep a long task from looking stale)."""
     process = run["process"]
+    beaten = time.time()
     while process.poll() is None:
         touch()
-        if time.time() - run["started"] > TRANSCRIBE_TIMEOUT:
+        if beat and time.time() - beaten > 60:
+            beaten = time.time()
+            beat()
+        if time.time() - run["started"] > timeout:
             process.kill()
-            raise RuntimeError(f"{run['what']} {TRANSCRIBE_TIMEOUT // 60} dakikada bitmedi, durduruldu; tekrar deneyin")
+            raise RuntimeError(f"{run['what']} {timeout // 60} dakikada bitmedi, durduruldu; tekrar deneyin")
         time.sleep(2)
     output = Path(run["output"]).read_text(errors="replace")
     if process.returncode != 0:
@@ -693,50 +710,105 @@ def plain(text):
     return "".join(ch for ch in unicodedata.normalize("NFKD", text.lower()) if ch.isalnum())
 
 
+class RemoteFile(io.RawIOBase):
+    """A file at a signed URL read with HTTP ranges, so zipfile reads an archive's directory and the
+    one chosen video without downloading every video in it."""
+
+    def __init__(self, url, size):
+        self.url, self.size, self.pos = url, size, 0
+
+    @classmethod
+    def open(cls, url):
+        """A RemoteFile when the server answers ranges, else None."""
+        with requests.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=60) as response:
+            total = response.headers.get("Content-Range", "").rpartition("/")[2]
+            if response.status_code == 206 and total.isdigit():
+                return io.BufferedReader(cls(url, int(total)), buffer_size=1 << 20)
+            if response.status_code not in (200, 206):
+                raise RuntimeError(f"Google arşivine ulaşılamadı (HTTP {response.status_code}); bağlantıların süresi dolmuş "
+                                   "olabilir: Tekrar dene, stüdyo yeni bağlantı alır")
+        return None
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self.pos = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence] + offset
+        return self.pos
+
+    def readinto(self, buffer):
+        if self.pos >= self.size or not len(buffer):
+            return 0
+        end = min(self.size, self.pos + len(buffer)) - 1
+        for attempt in range(3):
+            try:
+                response = requests.get(self.url, headers={"Range": f"bytes={self.pos}-{end}"}, timeout=120)
+                if response.status_code == 206:
+                    break
+            except requests.RequestException:
+                if attempt == 2:
+                    raise
+        else:
+            raise RuntimeError(f"Google arşivi okunamadı (HTTP {response.status_code})")
+        data = response.content
+        buffer[:len(data)] = data
+        self.pos += len(data)
+        touch()
+        return len(data)
+
+
 def fetch_portability(source, work):
-    """The sound of a video from the user's Google Data Portability archive (the browser asked Google
-    for it and passed its signed links): the archive is downloaded, the video whose file name is
-    closest to the video's title is taken, and its sound kept as the source's recording."""
+    """The sound of a video from the user's Google Data Portability archive (the studio asked Google
+    for it and passed its signed links): of the videos in it, the one whose file name is closest to
+    the video's title is read out (a zip by ranges, only that video), and its sound kept as the
+    source's recording."""
     source_id = source["id"]
     update_source(source_id, transcribe_status="running", transcribe_message="Google arşivinden video alınıyor")
     folder = work / "portability"
     folder.mkdir(exist_ok=True)
-    # (title, archive, member or None) for every video in the archive; only the chosen one is unpacked.
+    # (title, opener) for every video in the archive; the opener gives the video's bytes.
     videos = []
     for n, url in enumerate(source["portability_urls"]):
         touch()
+        remote = RemoteFile.open(url)
+        if remote is not None and zipfile.is_zipfile(remote):
+            bundle = zipfile.ZipFile(remote)
+            videos += [(Path(i.filename).stem, lambda b=bundle, i=i: b.open(i)) for i in bundle.infolist()
+                       if not i.is_dir() and i.filename.lower().endswith(VIDEO_EXT)]
+            continue
         archive = folder / f"part{n}"
         with requests.get(url, stream=True, timeout=600) as response:
             if response.status_code != 200:
-                raise RuntimeError(f"Google arşivi indirilemedi (HTTP {response.status_code}); bağlantıların süresi dolmuş olabilir, videoyu yeniden seçin")
+                raise RuntimeError(f"Google arşivi indirilemedi (HTTP {response.status_code}); bağlantıların süresi dolmuş "
+                                   "olabilir: Tekrar dene, stüdyo yeni bağlantı alır")
             with archive.open("wb") as handle:
                 for chunk in response.iter_content(1 << 20):
                     handle.write(chunk)
                     touch()
         if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as bundle:
-                videos += [(Path(i.filename).stem, archive, i.filename) for i in bundle.infolist()
-                           if not i.is_dir() and i.filename.lower().endswith(VIDEO_EXT)]
+            bundle = zipfile.ZipFile(archive)
+            videos += [(Path(i.filename).stem, lambda b=bundle, i=i: b.open(i)) for i in bundle.infolist()
+                       if not i.is_dir() and i.filename.lower().endswith(VIDEO_EXT)]
         elif tarfile.is_tarfile(archive):
-            with tarfile.open(archive) as bundle:
-                videos += [(Path(i.name).stem, archive, i.name) for i in bundle.getmembers()
-                           if i.isfile() and i.name.lower().endswith(VIDEO_EXT)]
+            bundle = tarfile.open(archive)
+            videos += [(Path(i.name).stem, lambda b=bundle, i=i: b.extractfile(i)) for i in bundle.getmembers()
+                       if i.isfile() and i.name.lower().endswith(VIDEO_EXT)]
         else:
-            videos.append((urllib.parse.unquote(Path(urllib.parse.urlparse(url).path).stem), archive, None))
+            videos.append((urllib.parse.unquote(Path(urllib.parse.urlparse(url).path).stem), lambda a=archive: a.open("rb")))
     if not videos:
         raise RuntimeError("Google arşivinde video yok. Video herkese açık ya da liste dışı mı? Gizli videolar bu yolla gelmiyor.")
     title = plain(source.get("name") or "")
-    name, archive, member = max(videos, key=lambda v: difflib.SequenceMatcher(None, plain(v[0]), title).ratio())
-    log("portability videos", [v[0] for v in videos], "chosen", name)
-    video = archive
-    if member is not None:
-        video = folder / ("video" + Path(member).suffix.lower())
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as bundle, bundle.open(member) as src, video.open("wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-        else:
-            with tarfile.open(archive) as bundle, bundle.extractfile(member) as src, video.open("wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
+    name, opener = max(videos, key=lambda v: difflib.SequenceMatcher(None, plain(v[0]), title).ratio())
+    log("portability videos", len(videos), [v[0] for v in videos][:50], "chosen", name)
+    video = folder / "video"
+    with opener() as src, video.open("wb") as dst:
+        shutil.copyfileobj(src, dst, 1 << 20)
     audio = folder / "sound.flac"
     run = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(video), "-vn", "-ac", "2", str(audio)],
                          capture_output=True, text=True, timeout=600)
@@ -748,7 +820,7 @@ def fetch_portability(source, work):
         s3.delete_object(Bucket=BUCKET, Key=key)
         raise RuntimeError("Beste bulunamadı (silinmiş olabilir)")
     table.update_item(Key={"id": source_id},
-                      UpdateExpression="REMOVE import_pending, name_from_youtube, portability_urls, portability_job")
+                      UpdateExpression="REMOVE import_pending, name_from_youtube, portability_urls, portability_wanted, published_at")
     log("portability fetched", source_id, name, audio.stat().st_size)
     return table.get_item(Key={"id": source_id}).get("Item") or source
 
@@ -907,6 +979,72 @@ def process_transcribe(task):
         stop_requested = bool(task.get("stop_after"))
         if voice_run and voice_run["process"].poll() is None:
             voice_run["process"].kill()
+        subprocess.run(["rm", "-rf", str(work)])
+        active.pop(task_id, None)
+        touch()
+
+
+def update_accompaniment(source_id, task_id, **fields):
+    """One entry of the source's `accompaniments` map (created with the task by the API); never brings
+    back a source that was deleted meanwhile."""
+    try:
+        table.update_item(Key={"id": source_id}, ConditionExpression="attribute_exists(accompaniments.#t)",
+                          UpdateExpression="SET " + ", ".join(f"accompaniments.#t.#{k} = :{k}" for k in fields),
+                          ExpressionAttributeNames={"#t": task_id, **{f"#{k}": k for k in fields}},
+                          ExpressionAttributeValues={f":{k}": v for k, v in fields.items()})
+    except table.meta.client.exceptions.ConditionalCheckFailedException:
+        pass
+
+
+def process_accompany(task):
+    """Eşlik: Magenta RealTime 3 plays bass / drums / other along with a source recording
+    (worker/accompany.py). The recording itself is never in the output: one WAV per role, lined up
+    with the recording, for the user to mix with their own take."""
+    global stop_requested
+    task_id, source_id = task["id"], task["source_id"]
+    touch()
+    work = WORK / task_id
+    out = work / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        source = table.get_item(Key={"id": source_id}).get("Item")
+        if not source:
+            raise RuntimeError("Kayıt bulunamadı (silinmiş olabilir)")
+        if not MRT_INSTALLED.exists() or not Path(MRT_PYTHON).exists():
+            raise RuntimeError("Eşlik modeli (Magenta RealTime) bu sunucuda kurulamadı; teknik ekibe haber verin")
+        update_accompaniment(source_id, task_id, status="running", message="Eşlik çalınıyor")
+        update_job(task_id, stage="accompanying", message="Eşlik çalınıyor")
+        audio = work / Path(source["key"]).name
+        s3.download_file(BUCKET, source["key"], str(audio))
+        wav = work / "input.wav"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(audio), "-ar", "48000", "-ac", "2",
+                        "-c:a", "pcm_f32le", str(wav)], check=True, timeout=300)
+        request = work / "request.json"
+        request.write_text(json.dumps({"prompt": task["prompt"], "roles": list(task["roles"])}), encoding="utf-8")
+        stop_turbo()   # the song models hold most of the GPU
+        started = time.time()
+        wait_watched(watched([MRT_PYTHON, str(APP / "worker/accompany.py"), str(wav), str(out), str(request)],
+                             "Eşlik modeli", work / "accompany.log", cwd=str(work),
+                             env={**os.environ, "MAGENTA_HOME": "/opt/yue/mrt/home"}),
+                     timeout=ACCOMPANY_TIMEOUT,
+                     # the API's janitor fails a task not updated for 30 min
+                     beat=lambda: update_job(task_id, stage="accompanying"))
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        files = []
+        for made in result["files"]:
+            key = f"sources/{source_id}.accompany/{task_id}/{made['file']}"
+            s3.upload_file(str(out / made["file"]), BUCKET, key, ExtraArgs={"ContentType": "audio/wav"})
+            files.append({"role": made["role"], "key": key})
+        update_accompaniment(source_id, task_id, status="succeeded", message="Hazır", files=files,
+                             seconds=int(time.time() - started), finished_at=now())
+        update_job(task_id, status="succeeded", stage="done", message="Hazır", finished_at=now())
+        log("accompany done", source_id, f"{time.time() - started:.0f}s")
+    except Exception as error:
+        traceback.print_exc()
+        update_accompaniment(source_id, task_id, status="failed", message="Hata", error=str(error)[:500])
+        update_job(task_id, status="failed", stage="failed", message="Hata", error=str(error)[:500], finished_at=now())
+    finally:
+        stop_requested = bool(task.get("stop_after"))
         subprocess.run(["rm", "-rf", str(work)])
         active.pop(task_id, None)
         touch()
@@ -1080,7 +1218,7 @@ def work_loop():
             # Transcriptions first (quick, and the user waits on them to edit the score), then covers,
             # then separations. Transcription and separation stop YuE2 to get the whole GPU, so they
             # run alone: once the running covers are done, and no cover starts until they finish.
-            order = {"transcribe": 0, "stems": 2}
+            order = {"transcribe": 0, "stems": 2, "accompany": 2}
             queue.sort(key=lambda item: order.get(item.get("kind"), 1))
             kind_of = lambda item: item.get("kind") if item.get("kind") in EXCLUSIVE else "cover"
             covers_waiting = any(kind_of(item) == "cover" for item in queue)
@@ -1091,7 +1229,7 @@ def work_loop():
                 kind = kind_of(job)
                 if kind in EXCLUSIVE and active:
                     continue
-                if kind == "stems" and covers_waiting:
+                if kind in ("stems", "accompany") and covers_waiting:
                     continue
                 if kind == "cover" and transcribe_waiting:
                     continue
@@ -1119,7 +1257,8 @@ def work_loop():
                 claimed = claim(job)
                 if claimed:
                     log("claimed", kind, job["id"])
-                    target = {"stems": process_stems, "transcribe": process_transcribe}.get(kind, process)
+                    target = {"stems": process_stems, "transcribe": process_transcribe,
+                              "accompany": process_accompany}.get(kind, process)
                     thread = threading.Thread(target=target, args=(claimed,), daemon=True)
                     active[job["id"]] = thread
                     kinds[job["id"]] = kind
@@ -1129,6 +1268,8 @@ def work_loop():
             message = "Vokal ayrılıyor"
         elif any(kinds.get(i) == "transcribe" for i in list(active)):
             message = "Nota çıkarılıyor"
+        elif any(kinds.get(i) == "accompany" for i in list(active)):
+            message = "Eşlik çalınıyor"
         else:
             message = f"{len(active)} düzenleme yapılıyor" if busy else "Hazır, iş bekliyor"
         with state_lock:

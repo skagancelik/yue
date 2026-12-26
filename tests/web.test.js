@@ -192,6 +192,19 @@ test("borrowChords puts another extraction's chords into an edited score by time
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes, ScoreModel.voiceLine(ScoreModel.parse(mine), "vocal").notes, "the notes stay");
 });
 
+test("evenMeter makes the smaller change: a short odd bar cut from a held note, a long one filled", () => {
+  const head = 'X:1\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n';
+  // A 3/8 bar after a note held over two bars with no rest: cut from the held note, not 5/8 added.
+  const short = ScoreModel.parse(head + 'V: Vocal\nc4d4|e8-|\nV: Ins\nZ2|\nV: Vocal\nM:3/8\ne3|\nV: Ins\nM:3/8\nZ|\nV: Vocal\nM:4/4\nf4g4|\nV: Ins\nM:4/4\nZ|\n');
+  const s = ScoreModel.evenMeter(short).model;
+  const notes = ScoreModel.voiceLine(s, "vocal").notes;
+  assert.deepStrictEqual(notes.map((n) => [n.u0, n.dur]), [[0, 4], [4, 4], [8, 8], [16, 4], [20, 4]]);
+  // A 3/4 bar: a quarter of rest added, not three quarters cut.
+  const long = ScoreModel.parse(head + 'V: Vocal\nc4d4|\nV: Ins\nZ|\nV: Vocal\nM:3/4\ne4z2|\nV: Ins\nM:3/4\nZ|\nV: Vocal\nM:4/4\nf4g4|\nV: Ins\nM:4/4\nZ|\n');
+  const l = ScoreModel.voiceLine(ScoreModel.evenMeter(long).model, "vocal").notes;
+  assert.deepStrictEqual(l.map((n) => [n.u0, n.dur]), [[0, 4], [4, 4], [8, 4], [16, 4], [20, 4]]);
+});
+
 test("tidy puts a phrase back on the beat and folds a lone 2/4 bar away, keeping every note", () => {
   const abc = "X:1\nL:1/32\nM:4/4\nQ:1/4=120\nK:C\n% verse\nV: Vocal\nF8E8F8z8|z2F8E8F8z6|Z|\nV: Ins\nZ3|\n"
     + "% chorus\nV: Vocal\nM:2/4\nc8d8|\nV: Ins\nM:2/4\nZ|\nV: Vocal\nM:4/4\n\"C\"e32|\nV: Ins\nM:4/4\nZ|\n";
@@ -394,6 +407,21 @@ Z2|
   const inst = Arrange.fromRecording({ abc, lyrics: "[Instrumental]\n\n[Verse 1]\nGel gör beni aşkın\n\n[Instrumental]\n\n[Chorus]\nSevdim seni deli", style: "pop" });
   assert.strictEqual(inst.structure.map((r) => r.label).join(" "), "intro verse interlude chorus");
   assert.strictEqual(inst.lyrics, "[Intro]\n\n[Verse]\nGel gör beni aşkın\n\n[Interlude]\n\n[Chorus]\nSevdim seni deli");
+});
+
+test("fromRecording with only tags is an instrumental: one meter, the melody on the instrument, the chords kept", () => {
+  // A transcription as it comes: a lone 3/8 bar, an off-beat start, chords, the melody in Vocal.
+  const abc = 'X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=129\nV: Vocal clef=treble name="Vocal Melody" snm="Vocal"\nV: Ins clef=treble name="Ins Melody" snm="Inst."\nK:Bbm\n% chorus\n'
+    + 'V: Vocal\n"Bbm"F,8C4C8=G,4-G,4B,4-|"Gbmaj7"B,8z4F,4G,4=E,4G,8|\nV: Ins\nZ2|\nV: Vocal\nM:3/8\n"Bbm"B,4z8|\nV: Ins\nM:3/8\nZ|\nV: Vocal\nM:4/4\n"Fm"C8z4=G,4A,4G,4G,4F,4|"Bbm"B,32|\nV: Ins\nM:4/4\nZ2|\n';
+  const out = Arrange.forModel(Arrange.fromRecording({ abc, lyrics: "[Instrumental]", style: "Acoustic Guitar, Strings", model: "ace" }), "ace");
+  const model = ScoreModel.parse(out.abc);
+  assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes, []);
+  assert.strictEqual(ScoreModel.voiceLine(model, "ins").notes.length, 17);
+  assert.deepStrictEqual(ScoreModel.gridCheck(model).meterChanges, 0);
+  assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["Bbm", "Gbmaj7", "Bbm", "Fm", "Bbm"]);
+  assert.strictEqual(out.cot, "full");
+  assert.strictEqual(out.lyrics, "[Instrumental]");
+  assert.ok(/^Instrumental, no vocals, Acoustic Guitar, Strings, 129 BPM/.test(out.style), out.style);
 });
 
 test("worker/prepare.js prints the request YuE2 gets from a recording's score and the lyrics", () => {
@@ -689,10 +717,23 @@ test("sung notes go on a template's grid: its tempo, chords and Ins stay, its me
   const out = Midi.toScore(notes, { template });
   assert.strictEqual(out.report.mode, "template");
   assert.ok(Math.abs(out.report.shift - 0.8) < 0.05 && Math.abs(out.report.scale - 1.01) < 0.004, JSON.stringify(out.report));
+  // Its Q: is the tempo the notes were put on (1% slower than the template's), not the template's.
+  assert.strictEqual(out.bpm, 103);
   const model = ScoreModel.parse(out.abc);
   assert.deepStrictEqual(ScoreModel.chordLine(model).map((c) => c.name), ["G", "C", "Em", "Em"]);
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "ins").notes.map((n) => [n.u0, n.dur]), [[56, 8]]);
   assert.deepStrictEqual(ScoreModel.voiceLine(model, "vocal").notes.slice(0, 4).map((n) => [n.u0, n.midi]), [[0, 67], [4, 69], [8, 71], [16, 72]]);
+});
+
+test("sung pitches: the singer's tuning comes off, a note sung toward the key is the key's", () => {
+  // Sung 0.17 semitone flat throughout, in Bb minor; the Ab sung flatter still (G + 0.36).
+  const notes = [[70, 1], [72, 1], [73, 2], [67.36, 1], [65, 1], [69, 1], [70, 2]].map(([m, d], k) => ({ t0: k, t1: k + d, midi: m - 0.17 }));
+  const pitch = Midi.pitcher(notes, "Bbm");
+  assert.deepStrictEqual(notes.map((n) => pitch(n.midi)), [70, 72, 73, 68, 65, 69, 70]);   // A (69) stays: the leading tone
+  assert.ok(Math.abs(Midi.tuning(notes) + 0.17) < 0.06);
+  // A chromatic note sung on its pitch stays.
+  assert.strictEqual(Midi.pitcher([{ t0: 0, t1: 1, midi: 66 }, { t0: 1, t1: 2, midi: 67 }], "C")(66.05), 66);
+  assert.deepStrictEqual([...Midi.keyScale("Eb")].sort((a, b) => a - b), [0, 2, 3, 5, 7, 8, 10]);
 });
 
 test("an unquantized MIDI file comes into the open score by time, on its grid", () => {
@@ -812,6 +853,33 @@ test("autoAlign leaves the hummed phrases out, unless a line has no hissing lett
   assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics, { hummed })), [0, 1, 4, 5]);
   // Without the recording the lines fill the phrases in order.
   assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics)), [0, 1, 2, 3]);
+});
+
+test("a take gets a file type the studio takes, a readable length and a name", () => {
+  const Recorder = require("../web/recorder.js");
+  // Chrome without AAC records webm; iPhones record mp4 and answer with their own codec string.
+  assert.strictEqual(Recorder.pickFormat((t) => t.includes("webm")), "audio/webm;codecs=opus");
+  assert.strictEqual(Recorder.pickFormat(() => false), "");
+  assert.strictEqual(Recorder.extension("audio/mp4; codecs=mp4a.40.2"), "m4a");
+  assert.strictEqual(Recorder.extension("audio/webm;codecs=opus"), "webm");
+  assert.strictEqual(Recorder.extension(""), "webm");
+  assert.strictEqual(Recorder.baseType("audio/webm;codecs=opus"), "audio/webm");
+  assert.deepStrictEqual([0, 59.9, 61, 3661].map(Recorder.clock), ["0:00", "0:59", "1:01", "1:01:01"]);
+  const at = new Date(2026, 11, 26, 9, 5);
+  assert.strictEqual(Recorder.defaultName(at), "Beste 26 Aralık 09:05");
+  assert.strictEqual(Recorder.defaultName(at, "Gitmek Zor"), "Gitmek Zor · 26 Aralık 09:05");
+  assert.ok(Recorder.defaultName(at, "x".repeat(300)).length <= 200);
+});
+
+test("the home screen app opens offline with every file the page loads", () => {
+  const fs = require("fs"), path = require("path"), web = path.join(__dirname, "../web");
+  const read = (name) => fs.readFileSync(path.join(web, name), "utf8");
+  const shell = JSON.parse(read("sw.js").match(/const SHELL = (\[[^\]]*\])/)[1]);
+  const loaded = [...read("index.html").matchAll(/<(?:script|link|img)[^>]*? (?:src|href)="([^":]+)"/g)].map((m) => `/${m[1]}`);
+  assert.ok(loaded.includes("/recorder.js") && loaded.includes("/style.css"));
+  assert.deepStrictEqual([...new Set(loaded)].filter((file) => !shell.includes(file)), []);
+  const icons = JSON.parse(read("manifest.json")).icons.map((icon) => icon.src);
+  for (const file of [...shell.slice(1), ...icons]) assert.ok(fs.existsSync(path.join(web, file)), file);
 });
 
 let failed = 0;
