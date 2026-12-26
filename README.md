@@ -31,6 +31,9 @@ yue-janitor (dakikada bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa b
 
 İyi sonuç için sözlerin bölüm sırası (`[Verse]`, `[Chorus]`…) ve hece sayısı orijinal melodiye yakın olmalı.
 
+## Ses kaydı ve YouTube
+"Ses kaydet" telefonda ya da bilgisayarda mikrofonla kaydeder; kayıt bir şarkıya eklenir ve yüklenen her ses gibi düzenlenir. YouTube hesabı bağlıysa `yue-publish` Lambda'sı kaydı siyah zeminde adı yazan bir videoya çevirip liste dışı yükler (GPU gerekmez). Bir kerelik Google kurulumu stüdyoda "YouTube hesabı" penceresinde yazar: web istemcisine `https://studio.serkanify.com/` yönlendirme adresi, istemci gizli anahtarı, uygulamayı "In production"a almak (Testing'de izin 7 günde düşer).
+
 ## Maliyet (eu-central-1)
 | Kalem | Tutar |
 |---|---|
@@ -49,6 +52,7 @@ sonra janitor ile dakikada bir; kutu tek AZ'de, `eu-central-1b`). Açılışta �
 | `bootstrap/bootstrap.yaml` | Bir kez admin ile: TF state bucket, `yue-github-deploy` (OIDC) ve `yue-ops` rolleri, yetki sınırı |
 | `infra/` | Terraform: VPC, GPU EC2, S3, DynamoDB, Lambda, CloudFront, budget |
 | `api/handler.py` | API + janitor Lambda |
+| `publish/` | YouTube'a yükleyen Lambda; terraform'u elle çalıştırmadan önce `bash publish/build.sh` |
 | `worker/` | GPU kutusu: `boot.sh` (her açılış), `setup.sh` (sürücü/venv/model, idempotent), `agent.py`, systemd unit'leri, `turbo.env` |
 | `web/` | Arayüz (statik) |
 | `.github/workflows/deploy.yml` | `main`'e push → terraform apply + web yayını + boştaki worker'ı güncelle |

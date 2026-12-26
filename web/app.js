@@ -62,7 +62,8 @@ function start() {
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
   loadStyles();
-  refresh();
+  refresh().then(() => Recorder.offerUnsaved());
+  finishYoutubeConnection().then(loadYoutubeSettings);
 }
 
 // ---------------------------------------------------------------- views & folders
@@ -429,6 +430,7 @@ function renderYoutubeSettings() {
   $("youtube-mine").title = st.client_id ? "YouTube hesabına Google ile giriş yap, videolarını listele (liste dışı olanlar da)"
     : "Önce YouTube ayarlarına Google OAuth istemci kimliğini yaz";
   if (!st.cookies_at) $("youtube-settings").open = true;
+  renderYoutubeAccount();
 }
 
 async function loadYoutubeSettings() {
@@ -460,6 +462,119 @@ $("youtube-client-save").addEventListener("click", async () => {
     renderYoutubeSettings();
   } catch (error) { $("youtube-settings-msg").textContent = error.message; }
 });
+
+// ---------------------------------------------------------------- YouTube account (uploads)
+// The channel recordings are uploaded to. Google sends the browser back here with a code; the API
+// exchanges it and keeps the lasting permission on the server, so an upload needs no page open.
+let youtubeReturn = null;
+{
+  const back = new URLSearchParams(location.search);
+  if (back.get("state") && (back.get("code") || back.get("error"))) {
+    youtubeReturn = { code: back.get("code"), state: back.get("state"), error: back.get("error") };
+    history.replaceState(null, "", location.pathname);
+  }
+}
+
+function youtubeNotice(text, bad) {
+  const line = $("youtube-notice");
+  line.textContent = text;
+  line.classList.toggle("bad", !!bad);
+  line.classList.remove("hidden");
+  setTimeout(() => line.classList.add("hidden"), 12000);
+}
+
+async function finishYoutubeConnection() {
+  const back = youtubeReturn;
+  youtubeReturn = null;
+  if (!back) return;
+  if (back.error) { youtubeNotice(back.error === "access_denied" ? "YouTube bağlantısından vazgeçildi." : `Google bağlantısı: ${back.error}`, true); return; }
+  try {
+    youtubeSettings = await api("/youtube/callback", { method: "POST", body: JSON.stringify({ code: back.code, state: back.state }) });
+    youtubeNotice(`YouTube bağlandı${youtubeSettings.channel ? `: ${youtubeSettings.channel}` : ""}. Kayıtların artık kanalına liste dışı yüklenebilir.`);
+  } catch (error) { youtubeNotice(error.message, true); }
+}
+
+function renderYoutubeAccount() {
+  const st = youtubeSettings || {};
+  const ready = !!(st.client_id && st.has_secret);
+  $("yt-state").textContent = st.connected_at ? `Bağlı${st.channel ? `: ${st.channel}` : ""}`
+    : st.connection_lost_at ? "Bağlantı düştü. Yeniden bağlan; uygulama Google'da \"Testing\" durumundaysa bu 7 günde bir olur."
+      : ready ? "Henüz bağlı değil." : "Henüz bağlı değil. Önce aşağıdaki Google kurulumunu tamamla.";
+  $("yt-connect").disabled = !ready;
+  $("yt-connect").querySelector("span").textContent = st.connected_at ? "Başka hesaba bağlan" : "YouTube'a bağlan";
+  $("yt-connect").classList.toggle("primary", !st.connected_at);
+  $("yt-connect").classList.toggle("ghost", !!st.connected_at);
+  $("yt-disconnect").classList.toggle("hidden", !st.connected_at);
+  $("yt-redirect").textContent = st.redirect_uri || "";
+  if (document.activeElement !== $("yt-client-id")) $("yt-client-id").value = st.client_id || "";
+  $("yt-client-secret").placeholder = st.has_secret ? "kayıtlı (değiştirmek için yenisini yapıştır)" : "GOCSPX-…";
+  Recorder.renderYoutube();
+}
+
+async function openYoutubeAccount() {
+  $("yt-error").textContent = "";
+  $("yt-account").showModal();
+  await loadYoutubeSettings();
+  $("yt-setup").open = !!youtubeSettings && !(youtubeSettings.client_id && youtubeSettings.has_secret);
+}
+
+async function youtubeAccountAction(button, work) {
+  button.disabled = true;
+  $("yt-error").textContent = "";
+  try { await work(); } catch (error) { $("yt-error").textContent = error.message; }
+  button.disabled = false;
+  renderYoutubeAccount();
+}
+
+$("youtube-account").addEventListener("click", openYoutubeAccount);
+$("yt-account-close").addEventListener("click", () => $("yt-account").close());
+$("yt-connect").addEventListener("click", () => youtubeAccountAction($("yt-connect"), async () => {
+  location.href = (await api("/youtube/connect", { method: "POST" })).url;
+}));
+$("yt-disconnect").addEventListener("click", () => youtubeAccountAction($("yt-disconnect"), async () => {
+  if (confirm("YouTube bağlantısı kesilsin mi? Yüklenen videolar kanalında kalır.")) youtubeSettings = await api("/youtube/connect", { method: "DELETE" });
+}));
+$("yt-save").addEventListener("click", () => youtubeAccountAction($("yt-save"), async () => {
+  const secret = $("yt-client-secret").value.trim();
+  youtubeSettings = await api("/youtube", { method: "PATCH",
+    body: JSON.stringify({ client_id: $("yt-client-id").value.trim(), ...(secret ? { client_secret: secret } : {}) }) });
+  $("yt-client-secret").value = "";
+  renderYoutubeSettings();
+}));
+
+const youtubeSending = (item) => !!item.youtube_upload && ["queued", "running"].includes(item.youtube_upload.status);
+
+// A recording card's YouTube line: on its way, there (the link), or what went wrong.
+function renderSourceYoutube(node, item) {
+  const up = item.youtube_upload, line = node.querySelector(".source-youtube"), send = node.querySelector(".youtube-send");
+  const done = !!up && up.status === "succeeded";
+  line.classList.toggle("hidden", !up);
+  line.classList.toggle("error", !!up && up.status === "failed");
+  if (done) {
+    const link = document.createElement("a");
+    link.href = up.url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "YouTube'da aç";
+    line.replaceChildren(link, ` · ${PRIVACY_TEXT[up.privacy] || up.privacy}`);
+  } else if (up) {
+    line.textContent = up.status === "failed" ? up.error : "Video hazırlanıp YouTube'a yükleniyor…";
+  }
+  // A recording that came from YouTube is already there.
+  send.classList.toggle("hidden", done || youtubeSending(item) || !!item.importing || !!item.youtube_url);
+  Icons.set(send, "youtube", up ? "Tekrar yükle" : "YouTube'a yükle");
+  send.onclick = async () => {
+    if (!youtubeSettings || !youtubeSettings.connected_at) { openYoutubeAccount(); return; }
+    send.disabled = true;
+    try {
+      const updated = await api(`/sources/${item.id}/youtube`, { method: "POST" });
+      sources = sources.map((s) => (s.id === updated.id ? updated : s));
+      renderSources();
+      refresh();
+    } catch (error) { report(error); }
+    send.disabled = false;
+  };
+}
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -620,8 +735,9 @@ function renderSources() {
     const used = jobs.filter((j) => j.source_id === item.id).length;
     const saved = item.style || item.lyrics;
     node.querySelector(".source-meta").textContent = [used ? `${used} düzenleme` : "", saved ? "stil ve söz kayıtlı" : "",
-      item.youtube_url ? "YouTube'dan" : "", fmtAgo(item.created_at)].filter(Boolean).join(" · ");
+      item.youtube_url ? "YouTube'dan" : "", item.recorded ? `stüdyoda kaydedildi${item.duration ? ` (${Recorder.clock(item.duration)})` : ""}` : "", fmtAgo(item.created_at)].filter(Boolean).join(" · ");
     fillSourceScore(node, item);
+    renderSourceYoutube(node, item);
     const audioPicked = source && source.id === item.id && !source.design_id;
     const use = node.querySelector(".use");
     Icons.set(use, audioPicked ? "check" : "headphones", audioPicked ? "Seçili" : "Bununla düzenle");
@@ -671,7 +787,7 @@ function renderSources() {
       } catch (error) { note.textContent = error.message; }
     };
     node.querySelector(".remove").onclick = async () => {
-      if (!confirm(`"${item.name}" kaydı silinsin mi? (Düzenlemeler kalır.)`)) return;
+      if (!confirm(`"${item.name}" kaydı silinsin mi? (Düzenlemeler${item.youtube_upload && item.youtube_upload.url ? " ve YouTube'daki video" : ""} kalır.)`)) return;
       try {
         await api(`/sources/${item.id}`, { method: "DELETE" });
         sources = sources.filter((s) => s.id !== item.id);
@@ -2175,10 +2291,11 @@ async function refresh() {
     if (!passcode) return;
   }
   const busy = jobs.some((j) => ["queued", "running"].includes(j.status) || ["queued", "running"].includes(j.stems_status))
-    || sources.some(transcribing) || sources.some(accompanying) || (gpu && gpu.gpu.state !== "stopped");
+    || sources.some(transcribing) || sources.some(accompanying) || sources.some(youtubeSending) || (gpu && gpu.gpu.state !== "stopped");
   pollTimer = setTimeout(refresh, busy ? 4000 : 20000);
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && passcode) refresh(); });
 
-if (passcode) start(); else showLogin();
+// Once recorder.js and daw.js, loaded after this file, are there too.
+document.addEventListener("DOMContentLoaded", () => { if (passcode) start(); else showLogin(); });
