@@ -871,6 +871,17 @@ test("a take gets a file type the studio takes, a readable length and a name", (
   assert.ok(Recorder.defaultName(at, "x".repeat(300)).length <= 200);
 });
 
+test("the home screen app opens offline with every file the page loads", () => {
+  const fs = require("fs"), path = require("path"), web = path.join(__dirname, "../web");
+  const read = (name) => fs.readFileSync(path.join(web, name), "utf8");
+  const shell = JSON.parse(read("sw.js").match(/const SHELL = (\[[^\]]*\])/)[1]);
+  const loaded = [...read("index.html").matchAll(/<(?:script|link|img)[^>]*? (?:src|href)="([^":]+)"/g)].map((m) => `/${m[1]}`);
+  assert.ok(loaded.includes("/recorder.js") && loaded.includes("/style.css"));
+  assert.deepStrictEqual([...new Set(loaded)].filter((file) => !shell.includes(file)), []);
+  const icons = JSON.parse(read("manifest.json")).icons.map((icon) => icon.src);
+  for (const file of [...shell.slice(1), ...icons]) assert.ok(fs.existsSync(path.join(web, file)), file);
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok  ", name); } catch (error) { failed++; console.log("FAIL", name, "\n   ", error.message); }

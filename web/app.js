@@ -21,13 +21,14 @@ let uploads = [];                // uploads in flight: {name, fraction, error}
 try {
   passcode = localStorage.getItem("yue.passcode");
   view = { ...view, ...(JSON.parse(localStorage.getItem("yue.view")) || {}) };
+  folders = JSON.parse(localStorage.getItem("yue.folders")) || [];   // the recorder offers the songs without a connection too
 } catch (_) { /* private mode */ }
 
 async function api(path, options = {}) {
   const response = await fetch(API + path, {
     ...options,
     headers: { "content-type": "application/json", "x-passcode": passcode || "", ...(options.headers || {}) },
-  });
+  }).catch(() => { throw Object.assign(new Error("sunucuya ulaşılamadı, internet bağlantını kontrol et"), { offline: true }); });
   const body = await response.json().catch(() => ({}));
   if (response.status === 401) { showLogin(body.error); throw new Error(body.error || "Yetkisiz"); }
   if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
@@ -55,7 +56,7 @@ $("login-form").addEventListener("submit", async (event) => {
     await api("/login", { method: "POST" });
     try { localStorage.setItem("yue.passcode", passcode); } catch (_) {}
     start();
-  } catch (_) { /* showLogin already rendered the error */ }
+  } catch (error) { $("login-error").textContent = error.message; }
 });
 
 function start() {
@@ -63,6 +64,7 @@ function start() {
   $("app").classList.remove("hidden");
   loadStyles();
   refresh().then(() => Recorder.offerUnsaved());
+  setTimeout(() => Recorder.offerUnsaved(), 6000);   // a take cut off seconds ago still looks like another tab's
   finishYoutubeConnection().then(loadYoutubeSettings);
 }
 
@@ -2283,11 +2285,14 @@ async function refresh() {
     sources = library.sources;
     designs = library.designs || [];
     jobs = library.jobs;
+    $("offline").classList.add("hidden");
+    try { localStorage.setItem("yue.folders", JSON.stringify(folders.map(({ id, name }) => ({ id, name })))); } catch (_) {}
     renderGpu();
     render();
     openReadyImports();
   } catch (error) {
     console.warn(error);
+    if (error.offline) $("offline").classList.remove("hidden");
     if (!passcode) return;
   }
   const busy = jobs.some((j) => ["queued", "running"].includes(j.status) || ["queued", "running"].includes(j.stems_status))
@@ -2296,6 +2301,11 @@ async function refresh() {
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && passcode) refresh(); });
+
+window.addEventListener("online", () => { if (passcode) refresh().then(() => Recorder.offerUnsaved()); });
+
+// Added to the home screen the studio opens like an app, also without a connection (sw.js).
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((error) => console.warn(error));
 
 // Once recorder.js and daw.js, loaded after this file, are there too.
 document.addEventListener("DOMContentLoaded", () => { if (passcode) start(); else showLogin(); });

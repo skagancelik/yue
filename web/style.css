@@ -655,3 +655,20 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
   .app { padding-bottom: 96px; }
   body.has-player .rec-fab { bottom: calc(112px + env(safe-area-inset-bottom)); }
 }
+
+/* ---- on the home screen of a phone ---- */
+.topbar { padding-top: calc(12px + env(safe-area-inset-top)); }
+.app { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.playerbar { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+.daw { height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#offline { margin: 0; }
+button, .btn, summary, label { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button { -webkit-user-select: none; user-select: none; }
+@media (max-width: 900px) {
+  .topbar { padding-top: calc(10px + env(safe-area-inset-top)); }
+  .app { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
+/* iOS zooms the page into any field with smaller text. */
+@media (pointer: coarse) {
+  :is(#app, #login, .modal) :is(input:not([type="checkbox"], [type="range"]), textarea, select, #lyrics) { font-size: 16px; }
+}

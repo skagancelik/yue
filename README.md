@@ -34,6 +34,9 @@ yue-janitor (dakikada bir): boştaki/ölü GPU'yu durdurur, bekleyen iş varsa b
 ## Ses kaydı ve YouTube
 "Ses kaydet" telefonda ya da bilgisayarda mikrofonla kaydeder; kayıt bir şarkıya eklenir ve yüklenen her ses gibi düzenlenir. YouTube hesabı bağlıysa `yue-publish` Lambda'sı kaydı siyah zeminde adı yazan bir videoya çevirip liste dışı yükler (GPU gerekmez). Bir kerelik Google kurulumu stüdyoda "YouTube hesabı" penceresinde yazar: web istemcisine `https://studio.serkanify.com/` yönlendirme adresi, istemci gizli anahtarı, uygulamayı "In production"a almak (Testing'de izin 7 günde düşer).
 
+### iPhone'da uygulama gibi
+Safari'de `studio.serkanify.com` → Paylaş → "Ana Ekrana Ekle" (`web/manifest.json`, `web/sw.js`). Tam ekran açılır, bağlantı yokken de açılıp kaydeder; kayıt cihazda bekler. Ana ekran uygulamasının deposu Safari'den ayrıdır: şifre bir kez daha girilir. iOS mikrofon iznini uygulama her sıfırdan açıldığında yeniden sorabilir (WebKit 215884).
+
 ## Maliyet (eu-central-1)
 | Kalem | Tutar |
 |---|---|
