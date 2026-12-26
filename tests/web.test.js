@@ -855,6 +855,22 @@ test("autoAlign leaves the hummed phrases out, unless a line has no hissing lett
   assert.deepStrictEqual(barOf(Align.autoAlign(tl, lyrics)), [0, 1, 2, 3]);
 });
 
+test("a take gets a file type the studio takes, a readable length and a name", () => {
+  const Recorder = require("../web/recorder.js");
+  // Chrome without AAC records webm; iPhones record mp4 and answer with their own codec string.
+  assert.strictEqual(Recorder.pickFormat((t) => t.includes("webm")), "audio/webm;codecs=opus");
+  assert.strictEqual(Recorder.pickFormat(() => false), "");
+  assert.strictEqual(Recorder.extension("audio/mp4; codecs=mp4a.40.2"), "m4a");
+  assert.strictEqual(Recorder.extension("audio/webm;codecs=opus"), "webm");
+  assert.strictEqual(Recorder.extension(""), "webm");
+  assert.strictEqual(Recorder.baseType("audio/webm;codecs=opus"), "audio/webm");
+  assert.deepStrictEqual([0, 59.9, 61, 3661].map(Recorder.clock), ["0:00", "0:59", "1:01", "1:01:01"]);
+  const at = new Date(2026, 11, 26, 9, 5);
+  assert.strictEqual(Recorder.defaultName(at), "Beste 26 Aralık 09:05");
+  assert.strictEqual(Recorder.defaultName(at, "Gitmek Zor"), "Gitmek Zor · 26 Aralık 09:05");
+  assert.ok(Recorder.defaultName(at, "x".repeat(300)).length <= 200);
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok  ", name); } catch (error) { failed++; console.log("FAIL", name, "\n   ", error.message); }

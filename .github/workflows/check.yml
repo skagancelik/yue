@@ -16,8 +16,8 @@ jobs:
           node-version: 22
       - name: Lint
         run: |
-          python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
-          bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh
+          python3 -m py_compile api/handler.py publish/publish.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
+          bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh publish/build.sh
           for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
       - name: Web tests
         run: node tests/web.test.js
@@ -28,3 +28,18 @@ jobs:
           python3 tests/youtube_test.py
           python3 tests/ace_test.py
           python3 tests/accompany_test.py
+      # The same ffmpeg build the yue-publish Lambda carries (publish/build.sh).
+      - name: Publish tests
+        run: |
+          pip install -q imageio-ffmpeg==0.6.0
+          YUE_FFMPEG="$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" python3 tests/publish_test.py
+          bash publish/build.sh
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+          terraform_wrapper: false
+      - name: Terraform
+        working-directory: infra
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate

@@ -12,10 +12,13 @@ import json
 import math
 import os
 import re
+import secrets
 import time
 import unicodedata
+import urllib.error
 from urllib.parse import quote
 import urllib.parse
+import urllib.request
 import uuid
 
 import boto3
@@ -656,6 +659,9 @@ def public_source(source):
     out["url"] = None if out["importing"] else presign_get(source["key"])
     if source.get("youtube_id"):
         out["youtube_url"] = f"https://youtu.be/{source['youtube_id']}"
+    out["recorded"] = bool(source.get("recorded"))
+    out["duration"] = int(source["duration"]) if source.get("duration") is not None else None
+    out["youtube_upload"] = public_youtube_upload(source)
     out["score_edited"] = bool(source.get("score_key"))
     out["score_updated_at"] = source.get("score_updated_at")
     if source.get("score_key"):
@@ -946,7 +952,18 @@ def create_source(folder_id, body):
               "name": validate_text(body, "name", 200), "size": head["ContentLength"], "created_at": now() * 1000}
     if validate_flag(body, "copyright", default=False):
         source["copyright"] = True
+    recorded = validate_flag(body, "recorded", default=False)   # made with the studio's own recorder
+    if recorded:
+        source["recorded"] = True
+        duration = body.get("duration")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 < duration < 86400:
+            source["duration"] = max(1, round(duration))
+    to_youtube = validate_flag(body, "youtube", default=False) and bool(youtube_settings()["connected_at"])
+    if to_youtube:
+        source["youtube_upload"] = {"status": "queued", "at": now()}
     table.put_item(Item=source)
+    if recorded or to_youtube:
+        request_publish(source_id)
     return public_source(source)
 
 
@@ -1010,7 +1027,9 @@ SIGNED_IN_COOKIES = ("SAPISID", "__Secure-3PAPISID", "__Secure-1PSID", "__Secure
 def youtube_settings():
     item = table.get_item(Key={"id": YOUTUBE_SETTINGS}).get("Item") or {}
     return {"client_id": item.get("client_id") or "", "cookies_at": item.get("cookies_at"),
-            "cookies_count": item.get("cookies_count"), "cookies_failed_at": item.get("cookies_failed_at"), "cookies_ok_at": item.get("cookies_ok_at")}
+            "cookies_count": item.get("cookies_count"), "cookies_failed_at": item.get("cookies_failed_at"), "cookies_ok_at": item.get("cookies_ok_at"),
+            "has_secret": bool(item.get("secret_at")), "connected_at": item.get("connected_at"), "channel": item.get("channel") or "",
+            "connection_lost_at": item.get("connection_lost_at"), "redirect_uri": YOUTUBE_REDIRECT}
 
 
 def set_youtube_settings(fields, removes=()):
@@ -1025,14 +1044,181 @@ def set_youtube_settings(fields, removes=()):
 
 
 def update_youtube_settings(body):
-    client_id = validate_text(body, "client_id", 200, required=False)
-    if client_id and not GOOGLE_CLIENT_ID.fullmatch(client_id):
-        raise HttpError(400, "Geçersiz OAuth istemci kimliği (…apps.googleusercontent.com ile biter)")
-    if client_id:
-        set_youtube_settings({"client_id": client_id})
-    else:
-        set_youtube_settings({}, ["client_id"])
+    """The Google OAuth client: its id, and its secret (needed only for uploading)."""
+    before = youtube_settings()["client_id"]
+    if "client_id" in body:
+        client_id = validate_text(body, "client_id", 200, required=False)
+        if client_id and not GOOGLE_CLIENT_ID.fullmatch(client_id):
+            raise HttpError(400, "Geçersiz OAuth istemci kimliği (…apps.googleusercontent.com ile biter)")
+        if (client_id or "") != before:
+            # The secret and the connection belong to the old client.
+            s3.delete_object(Bucket=BUCKET, Key=YOUTUBE_OAUTH)
+            set_youtube_settings({"client_id": client_id} if client_id else {},
+                                 ["secret_at", *CONNECTION_FIELDS] + ([] if client_id else ["client_id"]))
+    secret = validate_text(body, "client_secret", 200, required=False)
+    if secret:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,}", secret):
+            raise HttpError(400, "Geçersiz istemci gizli anahtarı (GOCSPX-… ile başlar)")
+        save_youtube_oauth({**youtube_oauth(), "client_secret": secret})
+        set_youtube_settings({"secret_at": now()})
     return youtube_settings()
+
+
+# ---------------------------------------------------------------- YouTube upload
+# The user connects their channel once (OAuth authorization code, offline access). The client secret
+# and the refresh token stay in private/, like the cookies; the browser never sees them again. A
+# recording to upload is handed to the yue-publish Lambda (publish/publish.py) by writing
+# publish/<source id>, which S3 delivers to it: the API's role may not invoke functions itself.
+
+YOUTUBE_OAUTH = "private/youtube-oauth.json"      # {client_secret, refresh_token}
+YOUTUBE_REDIRECT = "https://studio.serkanify.com/"
+YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"   # to show which channel it is
+CONNECTION_FIELDS = ("connected_at", "channel", "connection_lost_at", "oauth_state", "oauth_state_at")
+OAUTH_STATE_SECONDS = 15 * 60
+PUBLISH_PREFIX = "publish/"
+STALE_PUBLISH_SECONDS = 16 * 60                   # the publish Lambda lives at most 15 minutes
+
+
+def youtube_oauth():
+    try:
+        return json.loads(s3.get_object(Bucket=BUCKET, Key=YOUTUBE_OAUTH)["Body"].read())
+    except ClientError as error:
+        # Without s3:ListBucket a missing object answers AccessDenied.
+        if error.response["Error"]["Code"] not in ("NoSuchKey", "AccessDenied"):
+            raise
+        return {}
+
+
+def save_youtube_oauth(data):
+    s3.put_object(Bucket=BUCKET, Key=YOUTUBE_OAUTH, Body=json.dumps(data).encode("utf-8"),
+                  ContentType="application/json", ServerSideEncryption="AES256")
+
+
+def google_json(url, form=None, token=None):
+    """(status, body) of a Google API call: a form POST, or a GET with an access token."""
+    request = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode() if form is not None else None,
+                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as reply:
+            return reply.status, json.loads(reply.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.loads(error.read())
+        except ValueError:
+            body = {}
+        return error.code, body if isinstance(body, dict) else {}
+    except OSError:
+        raise HttpError(502, "Google'a ulaşılamadı, tekrar dene")
+
+
+def start_youtube_connection():
+    """The Google consent page to send the browser to. It comes back to the studio with a code."""
+    settings = youtube_settings()
+    if not settings["client_id"] or not settings["has_secret"]:
+        raise HttpError(400, "Önce OAuth istemci kimliğini ve gizli anahtarını kaydet")
+    state = secrets.token_urlsafe(24)
+    set_youtube_settings({"oauth_state": state, "oauth_state_at": now()})
+    return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": settings["client_id"], "redirect_uri": YOUTUBE_REDIRECT, "response_type": "code",
+        "scope": f"{YOUTUBE_UPLOAD_SCOPE} {YOUTUBE_READ_SCOPE}", "access_type": "offline", "prompt": "consent", "state": state})}
+
+
+def finish_youtube_connection(body):
+    code, state = validate_text(body, "code", 2000), validate_text(body, "state", 200)
+    item = table.get_item(Key={"id": YOUTUBE_SETTINGS}).get("Item") or {}
+    if not item.get("oauth_state") or not hmac.compare_digest(state.encode(), item["oauth_state"].encode()) \
+            or now() - int(item.get("oauth_state_at") or 0) > OAUTH_STATE_SECONDS:
+        raise HttpError(400, "YouTube bağlantı isteğinin süresi geçti; yeniden bağla")
+    set_youtube_settings({}, ["oauth_state", "oauth_state_at"])
+    oauth = youtube_oauth()
+    status, reply = google_json("https://oauth2.googleapis.com/token", form={
+        "code": code, "client_id": item.get("client_id") or "", "client_secret": oauth.get("client_secret") or "",
+        "redirect_uri": YOUTUBE_REDIRECT, "grant_type": "authorization_code"})
+    if status != 200:
+        if reply.get("error") == "invalid_client":
+            raise HttpError(400, "Google istemci gizli anahtarını kabul etmedi; anahtarı yeniden kopyalayıp kaydet")
+        raise HttpError(400, f"Google bağlantıyı tamamlamadı: {reply.get('error_description') or reply.get('error') or status}")
+    if YOUTUBE_UPLOAD_SCOPE not in (reply.get("scope") or "").split():
+        raise HttpError(400, "Video yükleme izni verilmedi; yeniden bağlanıp izin kutularını işaretle")
+    if not reply.get("refresh_token"):
+        raise HttpError(400, "Google kalıcı izin vermedi; yeniden bağla")
+    channel = ""
+    if YOUTUBE_READ_SCOPE in reply["scope"].split():
+        status, channels = google_json("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", token=reply["access_token"])
+        if status == 200 and not channels.get("items"):
+            raise HttpError(400, "Bu Google hesabında YouTube kanalı yok; kanalının olduğu hesabı seç")
+        if status == 200:
+            channel = channels["items"][0]["snippet"]["title"]
+    save_youtube_oauth({**oauth, "refresh_token": reply["refresh_token"]})
+    set_youtube_settings({"connected_at": now(), "channel": channel}, ["connection_lost_at"])
+    return youtube_settings()
+
+
+def disconnect_youtube():
+    oauth = youtube_oauth()
+    token = oauth.pop("refresh_token", None)
+    if token:
+        try:
+            google_json("https://oauth2.googleapis.com/revoke", form={"token": token})
+        except HttpError as error:
+            print("could not revoke the YouTube token:", error.message)
+        save_youtube_oauth(oauth)
+    set_youtube_settings({}, CONNECTION_FIELDS)
+    return youtube_settings()
+
+
+def youtube_access_token():
+    """A fresh access token for the connected channel (used by the publish Lambda)."""
+    oauth = youtube_oauth()
+    if not oauth.get("refresh_token"):
+        raise HttpError(409, "YouTube hesabı bağlı değil")
+    status, reply = google_json("https://oauth2.googleapis.com/token", form={
+        "client_id": youtube_settings()["client_id"], "client_secret": oauth.get("client_secret") or "",
+        "refresh_token": oauth["refresh_token"], "grant_type": "refresh_token"})
+    if status == 200:
+        return reply["access_token"]
+    if reply.get("error") == "invalid_grant":
+        set_youtube_settings({"connection_lost_at": now()}, ["connected_at"])
+        raise HttpError(409, "YouTube bağlantısı düşmüş; YouTube ayarlarından yeniden bağla")
+    raise HttpError(502, f"Google oturumu yenilenemedi: {reply.get('error_description') or reply.get('error') or status}")
+
+
+def request_publish(source_id):
+    s3.put_object(Bucket=BUCKET, Key=PUBLISH_PREFIX + source_id, Body=b"")
+
+
+def publishing(source):
+    upload = source.get("youtube_upload") or {}
+    return upload.get("status") in ("queued", "running") and now() - int(upload.get("at") or 0) <= STALE_PUBLISH_SECONDS
+
+
+def public_youtube_upload(source):
+    upload = source.get("youtube_upload")
+    if not upload:
+        return None
+    if upload["status"] in ("queued", "running") and not publishing(source):
+        return {"status": "failed", "error": "Yükleme zaman aşımına uğradı; YouTube'da yoksa tekrar dene"}
+    out = {k: upload.get(k) for k in ("status", "error", "privacy")}
+    if upload.get("video_id"):
+        out["url"] = f"https://youtu.be/{upload['video_id']}"
+    return out
+
+
+def upload_source_to_youtube(source_id):
+    """Queue a recording for the user's channel, as an unlisted video."""
+    source = get_item(source_id, SOURCES, "Beste bulunamadı")
+    if source.get("import_pending"):
+        raise HttpError(409, "Bu kaydın sesi henüz alınmadı")
+    if not youtube_settings()["connected_at"]:
+        raise HttpError(409, "Önce YouTube hesabını bağla")
+    if (source.get("youtube_upload") or {}).get("status") == "succeeded":
+        raise HttpError(409, "Bu kayıt zaten YouTube'da")
+    if not publishing(source):
+        table.update_item(Key={"id": source_id}, UpdateExpression="SET youtube_upload = :u", ConditionExpression="attribute_exists(id)",
+                          ExpressionAttributeValues={":u": {"status": "queued", "at": now()}})
+        request_publish(source_id)
+    return public_source(get_item(source_id, SOURCES, "Beste bulunamadı"))
 
 
 def check_cookies(text):
@@ -1307,6 +1493,10 @@ ROUTES = [
     ("POST", r"/api/folders/([0-9a-f]{32})/youtube", lambda e, m: create_youtube_source(m.group(1), parse_body(e))),
     ("GET", r"/api/youtube", lambda e, m: youtube_settings()),
     ("PATCH", r"/api/youtube", lambda e, m: update_youtube_settings(parse_body(e))),
+    ("POST", r"/api/youtube/connect", lambda e, m: start_youtube_connection()),
+    ("POST", r"/api/youtube/callback", lambda e, m: finish_youtube_connection(parse_body(e))),
+    ("DELETE", r"/api/youtube/connect", lambda e, m: disconnect_youtube()),
+    ("POST", r"/api/sources/([0-9a-f]{32})/youtube", lambda e, m: upload_source_to_youtube(m.group(1))),
     ("PUT", r"/api/youtube/cookies", lambda e, m: save_youtube_cookies(parse_body(e))),
     ("DELETE", r"/api/youtube/cookies", lambda e, m: delete_youtube_cookies()),
     ("PATCH", r"/api/sources/([0-9a-f]{32})", lambda e, m: update_source(m.group(1), parse_body(e))),

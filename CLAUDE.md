@@ -9,6 +9,8 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 | `web/` | Statik arayüz, derleme yok. `app.js` form/işler, `daw.js` + `timeline.js` zaman çizelgesi editörü, `score-model.js` ABC modeli, `lyrics-layout.js` hece yerleşimi, `arrange.js` YuE2'ye gidenin derlenmesi, `align.js` |
 | `api/handler.py` | Tek Lambda: API + janitor (DynamoDB `yue-jobs`, S3, EC2 başlat/durdur) |
 | `worker/` | GPU kutusu: `agent.py` işleri Turbo'ya (`/v1/jobs`, `/v1/covers`) yollar; `setup.sh` sürücü/venv/model (idempotent); `turbo.env` YuE2-Turbo ayarları |
+| `web/recorder.js` | Ses kaydet: tam ekran kayıt (mobil öncelikli), her saniye IndexedDB'ye yazılır; bitince ad, şarkı (yeni/mevcut) ve YouTube sorulur, normal kayıt (source, `recorded`) olur |
+| `publish/` | `yue-publish` Lambda'sı: kaydın süresini/arama dizinini yazar, siyah zeminde adı yazan MP4 yapar (statik ffmpeg + libass; bu derlemede `drawtext` yok), YouTube'a **liste dışı** yükler. `build.sh` paketi hazırlar (terraform'dan önce). API işi S3'e `publish/<source id>` yazarak verir: yetki sınırı rolün Lambda çağırmasına izin vermiyor. OAuth sırrı ve yenileme anahtarı `private/youtube-oauth.json`'da |
 | `web/midi.js` | MIDI oku/yaz, skoru MIDI'ye (editörde "MIDI indir"), MIDI'yi Vocal'a ("MIDI'den nota"), saniyedeki notaları vuruş ızgarasına (`toScore`: tempo/vuruş uydurma ya da SheetSage2 notasına hizalama) |
 | `worker/voice_notes.py` + `voice-score.js` + `setup-voice.sh` | Ses modeli GAME (openvpi, ONNX, CPU): söylenen/mırıldanan notalar; SheetSage2'nin ızgarasına oturtulup en yeni çıkarma olur |
 | `infra/` | Terraform (eu-central-1) |
@@ -22,9 +24,9 @@ Kullanıcıyla Türkçe konuş; arayüz metinleri Türkçe, kod ve commit mesajl
 ## Doğrulama
 ```bash
 node tests/web.test.js
-python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && python3 tests/accompany_test.py && bash -n worker/setup-asr.sh
-python3 -m py_compile api/handler.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
-bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh
+python3 tests/lyric_check_test.py && python3 tests/youtube_test.py && python3 tests/ace_test.py && python3 tests/accompany_test.py && python3 tests/publish_test.py && bash -n worker/setup-asr.sh
+python3 -m py_compile api/handler.py publish/publish.py worker/agent.py worker/ace.py worker/accompany.py worker/transcribe.py worker/voice_notes.py
+bash -n worker/setup.sh worker/boot.sh worker/setup-voice.sh worker/setup-youtube.sh worker/setup-ace.sh worker/setup-magenta.sh publish/build.sh
 for f in web/*.js worker/prepare.js worker/voice-score.js; do node --check "$f"; done
 ```
 PR'larda `.github/workflows/check.yml` bunları koşar. Arayüz değişikliği tarayıcıda `python3 -m http.server 5178 -d web` ile görülür (API olmadan liste boş kalır).

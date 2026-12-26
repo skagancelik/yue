@@ -588,3 +588,70 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 .accompany-file { display: grid; grid-template-columns: 4.5em 1fr auto; align-items: center; gap: 8px; }
 .accompany-file audio { width: 100%; height: 32px; }
 .accompany-btn.active { background: var(--panel-2); }
+
+/* Ses kaydet (recorder.js): full screen on every device, big targets for a thumb. */
+.rec-top { flex: none; }
+.rec-fab { display: none; }
+.rec-unsaved { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; margin: 0; padding: 10px 16px; background: #2a1c10;
+  border-bottom: 1px solid var(--line); font-size: 14px; }
+.rec-unsaved.bad { background: #2c1518; color: var(--err); }
+.rec { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; background: var(--bg); color: var(--text);
+  padding: calc(16px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; }
+.rec-close { position: fixed; z-index: 1; top: calc(8px + env(safe-area-inset-top)); right: 10px; width: 48px; height: 48px; font-size: 22px; }
+.rec-live, .rec-failed, .rec-review { display: none; width: 100%; max-width: 480px; min-height: 100%; margin: 0 auto; }
+.rec:is([data-state="starting"], [data-state="recording"], [data-state="paused"]) .rec-live { display: flex; flex-direction: column; align-items: center; }
+.rec[data-state="failed"] .rec-failed { display: grid; align-content: center; justify-items: center; gap: 20px; text-align: center; }
+.rec:is([data-state="review"], [data-state="saving"]) .rec-review { display: block; padding-top: 32px; }
+.rec-status { margin: 48px 0 0; color: var(--muted); font-weight: 600; }
+.rec[data-state="recording"] .rec-status { color: var(--err); }
+.rec[data-state="recording"] .rec-status::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--err); animation: pulse 1.2s infinite; }
+.rec-on, .rec-off, .rec-wait { display: none; }
+.rec[data-state="recording"] .rec-on, .rec[data-state="paused"] .rec-off, .rec[data-state="starting"] .rec-wait { display: inline; }
+.rec-time { font-size: clamp(64px, 22vw, 104px); font-weight: 600; line-height: 1.2; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.rec-wave { width: 100%; height: 120px; margin: 24px 0 8px; }
+.rec-warn { color: var(--warn); min-height: 1.5em; margin: 0; text-align: center; }
+.rec-warn:empty { min-height: 0; }
+.rec-buttons { display: flex; align-items: flex-start; justify-content: center; gap: 40px; margin-top: auto; padding: 24px 0 36px; }
+.rec-round { position: relative; width: 88px; height: 88px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; font-size: 30px;
+  cursor: pointer; display: grid; place-items: center; touch-action: manipulation; }
+.rec-round small { position: absolute; top: calc(100% + 6px); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.rec-stop { border: 0; background: var(--err); color: #fff; }
+.rec-stop .icon { fill: currentColor; }
+.rec-stop small { color: var(--text); }
+.rec[data-state="starting"] .rec-buttons { visibility: hidden; }
+.rec-problem { max-width: 36ch; margin: 0; }
+.rec-review h2 { font-size: 22px; padding-right: 48px; }
+.rec-review audio { height: 48px; }
+.rec-review input:not([type="checkbox"]), .rec-review select { font-size: 16px; min-height: 48px; }
+.rec-review .check { min-height: 48px; font-size: 15px; }
+.rec-review .check input { width: 22px; height: 22px; flex: none; }
+.rec-review #rec-youtube-connect { margin-top: 14px; min-height: 44px; }
+.rec-review #rec-song-hint { margin: 6px 0 0; }
+.rec-review .error:empty { display: none; }
+.rec-review .wide { min-height: 54px; }
+.rec-second { display: flex; gap: 10px; margin-top: 12px; }
+.rec-second .btn { flex: 1; justify-content: center; min-height: 48px; }
+.rec-progress, .rec-busy { display: none; }
+.rec[data-state="saving"] .rec-progress { display: block; }
+.rec[data-state="saving"] .rec-busy { display: inline; }
+.rec[data-state="saving"] .rec-idle { display: none; }
+.rec[data-state="saving"] :is(.rec-close, .rec-second, .rec-review > :not(.rec-progress, h2)) { pointer-events: none; opacity: .5; }
+.yt-account { width: min(560px, calc(100vw - 24px)); overflow: auto; }
+.yt-body { padding: 0 20px 20px; }
+.yt-body > p { margin: 0 0 10px; }
+.yt-body .error:empty { display: none; }
+.yt-body a, .source-youtube a { color: var(--accent-2); }
+.yt-steps { padding-left: 20px; margin: 0; }
+.yt-steps li { margin-bottom: 8px; }
+.yt-steps code { user-select: all; overflow-wrap: anywhere; color: var(--accent-2); }
+#yt-save { margin-top: 12px; }
+.source-youtube { color: var(--muted); }
+.source-youtube.error { color: var(--err); margin: 0; }
+@media (max-width: 900px) {
+  .rec-top { display: none; }
+  .rec-fab { position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom)); display: inline-flex; align-items: center; gap: 10px;
+    min-height: 60px; padding: 0 28px; border: 0; border-radius: 999px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font: inherit; font-size: 17px;
+    font-weight: 700; white-space: nowrap; box-shadow: 0 8px 28px rgba(0, 0, 0, .55); cursor: pointer; touch-action: manipulation; }
+  .app { padding-bottom: 96px; }
+  body.has-player .rec-fab { bottom: calc(112px + env(safe-area-inset-bottom)); }
+}
