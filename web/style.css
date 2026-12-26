@@ -640,6 +640,7 @@ i[data-icon] .icon { width: 1.1em; height: 1.1em; }
 .yt-body { padding: 0 20px 20px; }
 .yt-body > p { margin: 0 0 10px; }
 .yt-body .error:empty { display: none; }
+.yt-sub { margin: 18px 0 6px; font-size: 14px; }
 .yt-body a, .source-youtube a { color: var(--accent-2); }
 .yt-steps { padding-left: 20px; margin: 0; }
 .yt-steps li { margin-bottom: 8px; }

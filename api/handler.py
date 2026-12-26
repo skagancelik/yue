@@ -5,6 +5,7 @@ agent on the instance stops it after YUE_IDLE_MINUTES without work, and the
 janitor (every minute) is the safety net for both directions.
 """
 import base64
+from datetime import datetime
 from decimal import Decimal
 import hashlib
 import hmac
@@ -659,6 +660,9 @@ def public_source(source):
     out["url"] = None if out["importing"] else presign_get(source["key"])
     if source.get("youtube_id"):
         out["youtube_url"] = f"https://youtu.be/{source['youtube_id']}"
+    if source.get("portability_wanted") and out["importing"]:
+        out["portability_waiting"] = not source.get("portability_urls")
+        out["portability_after"] = int(source["portability_after"]) if source.get("portability_after") else None
     out["recorded"] = bool(source.get("recorded"))
     out["duration"] = int(source["duration"]) if source.get("duration") is not None else None
     out["youtube_upload"] = public_youtube_upload(source)
@@ -772,6 +776,13 @@ def request_transcription(source_id, body):
     stop_after = validate_flag(body, "stop_gpu", default=False)
     if source.get("transcribe_status") in ("queued", "running"):
         return {"source": public_source(source), "gpu": describe_gpu()["state"]}
+    if source.get("import_pending") and source.get("portability_wanted"):
+        # Again from the Google archive, with freshly signed links.
+        table.update_item(Key={"id": source_id}, UpdateExpression="SET transcribe_status = :r, transcribe_message = :m "
+                          "REMOVE portability_urls, transcribe_error",
+                          ExpressionAttributeValues={":r": "running", ":m": "Google arşivi isteniyor"})
+        wait_for_archive(source_id)
+        return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": describe_gpu()["state"]}
     create_transcription(source_id, stop_after)
     gpu_state = ensure_gpu(quick=True)
     return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
@@ -1007,16 +1018,256 @@ def create_youtube_source(folder_id, body):
         source["name_from_youtube"] = True
     if validate_flag(body, "copyright", default=False):
         source["copyright"] = True
+    stop_after = validate_flag(body, "stop_gpu", default=False)
+    if validate_flag(body, "portability", default=False):
+        # Google Data Portability: the sound comes from a Google archive of the user's videos, which
+        # the studio asks for and follows on its own (advance_portability); then the GPU box runs.
+        if not youtube_settings()["portability_connected"]:
+            raise HttpError(409, "Önce Google arşiv iznini ver (YouTube ayarları)")
+        published = validate_text(body, "published_at", 40, required=False)
+        try:
+            published_at = int(datetime.fromisoformat(published.replace("Z", "+00:00")).timestamp()) if published else now()
+        except ValueError:
+            raise HttpError(400, "Geçersiz yayın zamanı")
+        source.update(portability_wanted=True, published_at=published_at, transcribe_status="running",
+                      transcribe_message="Google arşivi isteniyor")
+        if stop_after:
+            source["stop_after"] = True
+        table.put_item(Item=source)
+        wait_for_archive(source_id)
+        return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": describe_gpu()["state"]}
     table.put_item(Item=source)
-    create_transcription(source_id, validate_flag(body, "stop_gpu", default=False))
+    create_transcription(source_id, stop_after)
     gpu_state = ensure_gpu(quick=True)
     return {"source": public_source(get_item(source_id, SOURCES, "Beste bulunamadı")), "gpu": gpu_state}
 
 
+# ---------------------------------------------------------------- YouTube videos through Google Data Portability
+# The YouTube Data API gives no media, and YouTube refuses downloads from AWS. Google Data Portability
+# (the EU "take your data elsewhere" API) does give the user's own uploaded videos, as an archive of
+# all of them. The user allows it once (its own consent: Data Portability scopes cannot be asked with
+# others), for 30 or 180 days; the refresh token stays in private/ like the channel's. Google prepares
+# an archive in minutes to hours and allows one a day, so one archive serves every video uploaded
+# before it was asked for; a newer video waits for the next one. The janitor follows the archive and
+# hands its signed links to the GPU box, which reads only the chosen video out of it.
+
+PORTABILITY_RESOURCES = ("youtube.unlisted_videos", "youtube.public_videos")
+PORTABILITY_SCOPE = "https://www.googleapis.com/auth/dataportability."
+PORTABILITY_API = "https://dataportability.googleapis.com/v1/"
+PORTABILITY_HOSTS = (".googleapis.com", ".googleusercontent.com", ".usercontent.google.com")
+PORTABILITY_FIELDS = ("portability_connected_at", "portability_until", "portability_lost_at", "portability_resources",
+                      "portability_state", "portability_state_at", "archive_job", "archive_at", "archive_state",
+                      "archive_checked_at", "archive_next_at", "archive_waiting")
+ARCHIVE_GAP_SECONDS = 24 * 3600          # Google: one archive a day
+ARCHIVE_CHECK_SECONDS = 50               # the janitor's minute, not faster
+
+
+class PortabilityLost(Exception):
+    pass
+
+
+def start_portability_connection():
+    settings = youtube_settings()
+    if not settings["client_id"] or not settings["has_secret"]:
+        raise HttpError(400, "Önce OAuth istemci kimliğini ve gizli anahtarını kaydet")
+    state = secrets.token_urlsafe(24)
+    set_youtube_settings({"portability_state": state, "portability_state_at": now()})
+    return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": settings["client_id"], "redirect_uri": YOUTUBE_REDIRECT, "response_type": "code",
+        "scope": " ".join(PORTABILITY_SCOPE + r for r in PORTABILITY_RESOURCES),
+        "access_type": "offline", "prompt": "consent", "state": state})}
+
+
+def finish_portability_connection(code, item):
+    oauth = youtube_oauth()
+    status, reply = google_json("https://oauth2.googleapis.com/token", form={
+        "code": code, "client_id": item.get("client_id") or "", "client_secret": oauth.get("client_secret") or "",
+        "redirect_uri": YOUTUBE_REDIRECT, "grant_type": "authorization_code"})
+    if status != 200:
+        raise HttpError(400, f"Google arşiv iznini tamamlamadı: {reply.get('error_description') or reply.get('error') or status}")
+    granted = [r for r in PORTABILITY_RESOURCES if PORTABILITY_SCOPE + r in (reply.get("scope") or "").split()]
+    if not granted:
+        raise HttpError(400, "Video arşivi izni verilmedi; yeniden dene ve izin kutularını işaretle")
+    t = now()
+    oauth.update(portability_access_token=reply["access_token"], portability_access_until=t + int(reply.get("expires_in") or 3600) - 60)
+    if reply.get("refresh_token"):
+        oauth["portability_refresh_token"] = reply["refresh_token"]
+    else:
+        oauth.pop("portability_refresh_token", None)
+    save_youtube_oauth(oauth)
+    lasts = reply.get("refresh_token_expires_in")
+    fields = {"portability_connected_at": t, "portability_resources": granted}
+    if lasts:
+        fields["portability_until"] = t + int(lasts)
+    set_youtube_settings(fields, ["portability_state", "portability_state_at", "portability_lost_at"]
+                         + ([] if lasts else ["portability_until"]))
+    advance_portability()
+    return youtube_settings()
+
+
+def disconnect_portability():
+    oauth = youtube_oauth()
+    token = oauth.pop("portability_refresh_token", None) or oauth.get("portability_access_token")
+    oauth.pop("portability_access_token", None)
+    oauth.pop("portability_access_until", None)
+    if token:
+        try:
+            google_json("https://oauth2.googleapis.com/revoke", form={"token": token})
+        except HttpError as error:
+            print("could not revoke the portability token:", error.message)
+    save_youtube_oauth(oauth)
+    set_youtube_settings({}, ["portability_connected_at", "portability_until", "portability_resources"])
+    return youtube_settings()
+
+
+def portability_token():
+    oauth = youtube_oauth()
+    if oauth.get("portability_access_token") and int(oauth.get("portability_access_until") or 0) > now():
+        return oauth["portability_access_token"]
+    if not oauth.get("portability_refresh_token"):
+        lose_portability()
+    status, reply = google_json("https://oauth2.googleapis.com/token", form={
+        "client_id": youtube_settings()["client_id"], "client_secret": oauth.get("client_secret") or "",
+        "refresh_token": oauth["portability_refresh_token"], "grant_type": "refresh_token"})
+    if status == 200:
+        oauth.update(portability_access_token=reply["access_token"], portability_access_until=now() + int(reply.get("expires_in") or 3600) - 60)
+        save_youtube_oauth(oauth)
+        return reply["access_token"]
+    if reply.get("error") == "invalid_grant":
+        lose_portability()
+    raise HttpError(502, f"Google oturumu yenilenemedi: {reply.get('error_description') or reply.get('error') or status}")
+
+
+def lose_portability():
+    if youtube_settings()["portability_connected"]:
+        set_youtube_settings({"portability_lost_at": now()}, ["portability_connected_at"])
+    raise PortabilityLost()
+
+
+def wait_for_archive(source_id):
+    table.update_item(Key={"id": YOUTUBE_SETTINGS}, UpdateExpression="ADD archive_waiting :s",
+                      ExpressionAttributeValues={":s": {source_id}})
+    advance_portability()
+
+
+def tell_source(source, message, after=None):
+    expression = "SET transcribe_message = :m" + (", portability_after = :a" if after else " REMOVE portability_after")
+    values = {":m": message, **({":a": after} if after else {})}
+    if source.get("transcribe_message") != message or source.get("portability_after") != after:
+        table.update_item(Key={"id": source["id"]}, UpdateExpression=expression, ExpressionAttributeValues=values)
+
+
+def archive_links(job, token):
+    """(state, urls) of a Google archive job; the links are signed afresh on every call."""
+    status, reply = google_json(f"{PORTABILITY_API}archiveJobs/{urllib.parse.quote(job, safe='')}/portabilityArchiveState", token=token)
+    if status in (401, 403):
+        lose_portability()
+    if status != 200:
+        return None, []
+    urls = [u for u in reply.get("urls") or [] if isinstance(u, str) and urllib.parse.urlparse(u).scheme == "https"
+            and (urllib.parse.urlparse(u).hostname or "").endswith(PORTABILITY_HOSTS)]
+    return reply.get("state"), urls
+
+
+def advance_portability():
+    """Move every YouTube import waiting for a Google archive one step: ask for an archive (at most one
+    a day), follow it, and once it is ready queue the melody extraction of each video it holds."""
+    item = table.get_item(Key={"id": YOUTUBE_SETTINGS}).get("Item") or {}
+    waiting = {}
+    for source_id in item.get("archive_waiting") or ():
+        source = table.get_item(Key={"id": source_id}).get("Item")
+        if source and source.get("portability_wanted") and source.get("import_pending") \
+                and source.get("transcribe_status") == "running" and not source.get("portability_urls"):
+            waiting[source_id] = source
+    gone = set(item.get("archive_waiting") or ()) - set(waiting)
+    if gone:
+        table.update_item(Key={"id": YOUTUBE_SETTINGS}, UpdateExpression="DELETE archive_waiting :s",
+                          ExpressionAttributeValues={":s": gone})
+    if not waiting:
+        return
+    t = now()
+    job, state, archive_at = item.get("archive_job"), item.get("archive_state"), int(item.get("archive_at") or 0)
+    try:
+        token = portability_token()
+        urls = []
+        if job and state == "running":
+            if t - int(item.get("archive_checked_at") or 0) < ARCHIVE_CHECK_SECONDS:
+                return
+            google_state, urls = archive_links(job, token)
+            set_youtube_settings({"archive_checked_at": t})
+            if google_state == "COMPLETE":
+                state = "ready"
+                set_youtube_settings({"archive_state": state})
+            elif google_state in ("FAILED", "CANCELLED"):
+                state = "failed"
+                set_youtube_settings({"archive_state": state, "archive_next_at": t})
+                for source in [s for s in waiting.values() if s["published_at"] <= archive_at]:
+                    fail_portability(source, "Google arşivi hazırlanamadı; yeniden dene")
+                    waiting.pop(source["id"])
+            else:
+                minutes = max(1, (t - archive_at) // 60)
+                for source in waiting.values():
+                    tell_source(source, f"Google arşivi hazırlıyor ({minutes} dakikadır; birkaç saat sürebilir)")
+                return
+        if state == "ready":
+            covered = [s for s in waiting.values() if int(s.get("published_at") or t) <= archive_at]
+            if covered and not urls:
+                google_state, urls = archive_links(job, token)
+                if google_state != "COMPLETE":
+                    # The archive is gone at Google: ask for a new one.
+                    set_youtube_settings({"archive_state": "expired"})
+                    state, covered = "expired", []
+            for source in covered:
+                if urls:
+                    take_from_archive(source, urls)
+                else:
+                    fail_portability(source, "Google arşivi boş geldi; video liste dışı ya da herkese açık mı?")
+                waiting.pop(source["id"])
+        if not waiting:
+            return
+        next_at = max(archive_at + ARCHIVE_GAP_SECONDS if state != "failed" else 0, int(item.get("archive_next_at") or 0))
+        if t < next_at:
+            for source in waiting.values():
+                tell_source(source, "Bu video son Google arşivinden sonra yüklenmiş; Google günde bir arşiv veriyor, "
+                                    "sıradaki arşiv istenecek", after=next_at)
+            return
+        status, reply = google_json(PORTABILITY_API + "portabilityArchive:initiate", token=token, json_body={
+            "resources": list(item.get("portability_resources") or PORTABILITY_RESOURCES)})
+        if status == 200 and reply.get("archiveJobId"):
+            set_youtube_settings({"archive_job": reply["archiveJobId"], "archive_at": t, "archive_state": "running",
+                                  "archive_checked_at": t}, ["archive_next_at"])
+            for source in waiting.values():
+                tell_source(source, "Google arşivi hazırlıyor (birkaç dakika ile birkaç saat sürebilir)")
+            return
+        if status in (401, 403) and (reply.get("error") or {}).get("status") != "FAILED_PRECONDITION":
+            lose_portability()
+        message = (reply.get("error") or {}).get("message") or str(status)
+        print("portability initiate failed:", status, message)
+        retry = t + (3600 if status in (400, 429) else 600)
+        set_youtube_settings({"archive_next_at": retry})
+        for source in waiting.values():
+            tell_source(source, f"Google yeni arşivi şimdilik vermedi ({message[:120]}); yeniden denenecek", after=retry)
+    except PortabilityLost:
+        for source in waiting.values():
+            tell_source(source, "Google arşiv izni bitti; YouTube ayarlarından yeniden izin ver, kaldığı yerden sürer")
+
+
+def fail_portability(source, message):
+    table.update_item(Key={"id": source["id"]}, UpdateExpression="SET transcribe_status = :f, transcribe_error = :e REMOVE portability_after",
+                      ExpressionAttributeValues={":f": "failed", ":e": message})
+
+
+def take_from_archive(source, urls):
+    table.update_item(Key={"id": source["id"]}, UpdateExpression="SET portability_urls = :u REMOVE portability_after",
+                      ExpressionAttributeValues={":u": urls})
+    create_transcription(source["id"], bool(source.get("stop_after")))
+    ensure_gpu(quick=True)
+
+
 # ---------------------------------------------------------------- YouTube account
-# The browser lists the user's own videos with the YouTube Data API (Google sign-in in the page, the
-# OAuth client id kept here). The API gives no media, so the GPU box downloads with yt-dlp, signed in
-# with the YouTube cookies the user uploads once: YouTube refuses AWS addresses without them.
+# A pasted link: the GPU box downloads with yt-dlp, signed in with the YouTube cookies the user uploads
+# once (YouTube refuses AWS addresses without them). "Videolarım" lists the connected channel's uploads
+# (list_youtube_videos) and takes the picked one through Google Data Portability, without cookies.
 
 YOUTUBE_SETTINGS = "__youtube__"
 YOUTUBE_COOKIES = "private/youtube-cookies.txt"   # outside web/: never served by CloudFront
@@ -1029,7 +1280,10 @@ def youtube_settings():
     return {"client_id": item.get("client_id") or "", "cookies_at": item.get("cookies_at"),
             "cookies_count": item.get("cookies_count"), "cookies_failed_at": item.get("cookies_failed_at"), "cookies_ok_at": item.get("cookies_ok_at"),
             "has_secret": bool(item.get("secret_at")), "connected_at": item.get("connected_at"), "channel": item.get("channel") or "",
-            "connection_lost_at": item.get("connection_lost_at"), "redirect_uri": YOUTUBE_REDIRECT}
+            "connection_lost_at": item.get("connection_lost_at"), "redirect_uri": YOUTUBE_REDIRECT,
+            "portability_connected": bool(item.get("portability_connected_at")), "portability_until": item.get("portability_until"),
+            "portability_lost_at": item.get("portability_lost_at"), "archive_at": item.get("archive_at"),
+            "archive_state": item.get("archive_state")}
 
 
 def set_youtube_settings(fields, removes=()):
@@ -1054,7 +1308,7 @@ def update_youtube_settings(body):
             # The secret and the connection belong to the old client.
             s3.delete_object(Bucket=BUCKET, Key=YOUTUBE_OAUTH)
             set_youtube_settings({"client_id": client_id} if client_id else {},
-                                 ["secret_at", *CONNECTION_FIELDS] + ([] if client_id else ["client_id"]))
+                                 ["secret_at", *CONNECTION_FIELDS, *PORTABILITY_FIELDS] + ([] if client_id else ["client_id"]))
     secret = validate_text(body, "client_secret", 200, required=False)
     if secret:
         if not re.fullmatch(r"[A-Za-z0-9_-]{16,}", secret):
@@ -1095,10 +1349,13 @@ def save_youtube_oauth(data):
                   ContentType="application/json", ServerSideEncryption="AES256")
 
 
-def google_json(url, form=None, token=None):
-    """(status, body) of a Google API call: a form POST, or a GET with an access token."""
-    request = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode() if form is not None else None,
-                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+def google_json(url, form=None, token=None, json_body=None):
+    """(status, body) of a Google API call: a form POST, a JSON POST, or a GET with an access token."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    if json_body is not None:
+        data, headers["Content-Type"] = json.dumps(json_body).encode(), "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=15) as reply:
             return reply.status, json.loads(reply.read() or b"{}")
@@ -1127,6 +1384,11 @@ def start_youtube_connection():
 def finish_youtube_connection(body):
     code, state = validate_text(body, "code", 2000), validate_text(body, "state", 200)
     item = table.get_item(Key={"id": YOUTUBE_SETTINGS}).get("Item") or {}
+    if item.get("portability_state") and hmac.compare_digest(state.encode(), item["portability_state"].encode()):
+        if now() - int(item.get("portability_state_at") or 0) > OAUTH_STATE_SECONDS:
+            raise HttpError(400, "Google arşiv izni isteğinin süresi geçti; yeniden dene")
+        set_youtube_settings({}, ["portability_state", "portability_state_at"])
+        return finish_portability_connection(code, item)
     if not item.get("oauth_state") or not hmac.compare_digest(state.encode(), item["oauth_state"].encode()) \
             or now() - int(item.get("oauth_state_at") or 0) > OAUTH_STATE_SECONDS:
         raise HttpError(400, "YouTube bağlantı isteğinin süresi geçti; yeniden bağla")
@@ -1182,6 +1444,28 @@ def youtube_access_token():
         set_youtube_settings({"connection_lost_at": now()}, ["connected_at"])
         raise HttpError(409, "YouTube bağlantısı düşmüş; YouTube ayarlarından yeniden bağla")
     raise HttpError(502, f"Google oturumu yenilenemedi: {reply.get('error_description') or reply.get('error') or status}")
+
+
+def list_youtube_videos(event):
+    """One page of the connected channel's uploads (unlisted ones too), newest first."""
+    token = youtube_access_token()
+    page = ((event.get("queryStringParameters") or {}).get("page") or "")[:200]
+    status, channels = google_json("https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true", token=token)
+    if status != 200 or not channels.get("items"):
+        raise HttpError(502 if status != 200 else 400, "YouTube kanalı okunamadı" if status != 200 else "Bu Google hesabında YouTube kanalı yok")
+    uploads = channels["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    query = {"part": "snippet,status", "playlistId": uploads, "maxResults": "50", **({"pageToken": page} if page else {})}
+    status, reply = google_json("https://www.googleapis.com/youtube/v3/playlistItems?" + urllib.parse.urlencode(query), token=token)
+    if status != 200:
+        raise HttpError(502, f"YouTube listesi okunamadı: {(reply.get('error') or {}).get('message') or status}")
+    videos = []
+    for entry in reply.get("items") or []:
+        snip = entry.get("snippet") or {}
+        thumbs = snip.get("thumbnails") or {}
+        videos.append({"id": (snip.get("resourceId") or {}).get("videoId"), "title": snip.get("title") or "",
+                       "published_at": snip.get("publishedAt") or "", "privacy": (entry.get("status") or {}).get("privacyStatus"),
+                       "thumbnail": (thumbs.get("medium") or thumbs.get("default") or {}).get("url") or ""})
+    return {"videos": [v for v in videos if v["id"]], "next": reply.get("nextPageToken")}
 
 
 def request_publish(source_id):
@@ -1491,6 +1775,9 @@ ROUTES = [
     ("DELETE", r"/api/folders/([0-9a-f]{32})", lambda e, m: delete_folder(m.group(1))),
     ("POST", r"/api/folders/([0-9a-f]{32})/sources", lambda e, m: create_source(m.group(1), parse_body(e))),
     ("POST", r"/api/folders/([0-9a-f]{32})/youtube", lambda e, m: create_youtube_source(m.group(1), parse_body(e))),
+    ("POST", r"/api/youtube/portability", lambda e, m: start_portability_connection()),
+    ("DELETE", r"/api/youtube/portability", lambda e, m: disconnect_portability()),
+    ("GET", r"/api/youtube/videos", lambda e, m: list_youtube_videos(e)),
     ("GET", r"/api/youtube", lambda e, m: youtube_settings()),
     ("PATCH", r"/api/youtube", lambda e, m: update_youtube_settings(parse_body(e))),
     ("POST", r"/api/youtube/connect", lambda e, m: start_youtube_connection()),
@@ -1566,6 +1853,10 @@ def fail_accompaniment(source_id, task_id, message):
 
 def janitor(event, context):
     t = now()
+    try:
+        advance_portability()
+    except Exception as error:   # never let a Google hiccup stop the GPU bookkeeping
+        print("portability step failed:", repr(error))
     gpu = describe_gpu()
     worker = get_worker()
     queue = queued_jobs()

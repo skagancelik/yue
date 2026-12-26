@@ -182,23 +182,18 @@
             <button type="submit" id="youtube-go" class="btn primary small">Al ve notaya çıkar</button>
             <button type="button" id="youtube-cancel" class="btn ghost small">Vazgeç</button>
             <button type="button" id="youtube-mine" class="btn ghost small" title="YouTube hesabına Google ile giriş yap, videolarını listele (liste dışı olanlar da)"><i data-icon="youtube"></i> Videolarım</button>
-            <p class="muted small">Videonun sesi alınır, melodi notaya çıkarılır ve hazır olunca zaman çizelgesinde açılır (GPU açılışıyla birkaç dakika).</p>
+            <p class="muted small">En kolayı <b>Videolarım</b>: bağlı kanalındaki video Google'ın resmi dışa aktarmasıyla (Data Portability) gelir, çerez gerekmez. Google arşivi dakikalar, bazen saatler içinde hazırlar; sayfayı kapatabilirsin. Bağlantı yapıştırmak ise aşağıdaki çerezlerle çalışır. Ses gelince melodi notaya çıkarılır ve zaman çizelgesinde açılır.</p>
             <p id="youtube-error" class="error small"></p>
             <div id="youtube-videos" class="youtube-videos hidden"></div>
             <details id="youtube-settings" class="advanced youtube-settings">
-              <summary>YouTube ayarları <span id="youtube-cookie-state" class="muted small"></span></summary>
+              <summary>Bağlantıyla alma (çerez) <span id="youtube-cookie-state" class="muted small"></span></summary>
               <label class="small">İndirme çerezleri (cookies.txt)
-                <span class="muted">YouTube, sunucudan çerezsiz indirmeye izin vermiyor. YouTube'a giriş yapmışken tarayıcı eklentisiyle (ör. "Get cookies.txt LOCALLY") youtube.com çerezlerini dışa aktarıp buraya yükle. Mümkünse ayrı bir Google hesabı kullan; liste dışı videolar her hesapla iner.</span>
+                <span class="muted">Yalnız bağlantı yapıştırarak almak için. YouTube, sunucudan çerezsiz indirmeye izin vermiyor. YouTube'a giriş yapmışken tarayıcı eklentisiyle (ör. "Get cookies.txt LOCALLY") youtube.com çerezlerini dışa aktarıp buraya yükle. Mümkünse ayrı bir Google hesabı kullan; liste dışı videolar her hesapla iner.</span>
               </label>
               <div class="youtube-row">
                 <button type="button" id="youtube-cookies-pick" class="btn ghost small"><i data-icon="upload"></i> Çerez dosyası yükle</button>
                 <input id="youtube-cookies-file" type="file" hidden accept=".txt,text/plain">
                 <button type="button" id="youtube-cookies-delete" class="btn ghost small danger hidden">Çerezleri sil</button>
-              </div>
-              <label class="small" for="youtube-client-id">Google OAuth istemci kimliği ("Videolarım" listesi için)</label>
-              <div class="youtube-row">
-                <input id="youtube-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="1234…-abc….apps.googleusercontent.com">
-                <button type="button" id="youtube-client-save" class="btn ghost small">Kaydet</button>
               </div>
               <p id="youtube-settings-msg" class="muted small"></p>
             </details>
@@ -377,6 +372,13 @@
       <div class="youtube-row">
         <button type="button" id="yt-connect" class="btn primary"><i data-icon="youtube"></i> <span>YouTube'a bağlan</span></button>
         <button type="button" id="yt-disconnect" class="btn ghost danger hidden">Bağlantıyı kes</button>
+      </div>
+      <h4 class="yt-sub">Videolarını stüdyoya alma</h4>
+      <p class="muted small">"YouTube'dan al › Videolarım"dan seçtiğin video Google'ın resmi dışa aktarmasıyla (Data Portability) gelir. Google bunun için ayrı bir izin ister; izin sayfasında süre olarak <b>180 gün</b> seç. Google günde bir arşiv hazırlar (dakikalar, bazen saatler); bir arşiv o ana kadar yüklediğin bütün videoları kapsar.</p>
+      <p id="dp-state" class="small"></p>
+      <div class="youtube-row">
+        <button type="button" id="dp-connect" class="btn ghost"><i data-icon="download"></i> <span>Google arşiv izni ver</span></button>
+        <button type="button" id="dp-disconnect" class="btn ghost danger hidden">İzni kaldır</button>
       </div>
       <p id="yt-error" class="error small" role="alert"></p>
       <details id="yt-setup" class="advanced">
