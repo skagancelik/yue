@@ -10,8 +10,8 @@ const PATIENCE = 4000;   // ms a page waits for a bad connection before it opens
 let slow = false;        // the last request ran out of patience: its page's other files do not wait again
 // Everything index.html loads (tests/web.test.js compares the two).
 const SHELL = ["/", "/style.css", "/manifest.json", "/serkanify-icon.png", "/serkanify-logo.svg", "/app-icon-180.png",
-  "/icons.js", "/score-model.js", "/midi.js", "/lyrics-layout.js", "/timeline.js", "/align.js", "/arrange.js",
-  "/app.js", "/recorder.js", "/daw.js"];
+  "/icons.js", "/score-model.js", "/midi.js", "/lyrics-layout.js", "/timeline.js", "/align.js", "/placing.js", "/arrange.js",
+  "/app.js", "/recorder.js", "/daw.js", "/pad.js"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

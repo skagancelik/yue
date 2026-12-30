@@ -13,15 +13,20 @@
 // - the tracks (which instrument plays how, in which bars): on the source.
 // YuE2 never sees the syllable layout or the tracks as such: Arrange (arrange.js) turns them into
 // the score, lyrics and style it does read.
+// Correcting by keys (on screen and on the keyboard) is in pad.js.
 
 const daw = {
   ctx: "job", job: null, item: null, origin: "", model: null, abc: "", tl: null, lyrics: "", map: [], words: null, sylls: [],
   tracks: [], history: [], sel: new Set(), marked: new Set(), anchor: null, tray: null, note: null, bars: null, sung: new Set(),
-  pps: 70, pos: 0, playing: false, follow: true, synth: null, startedAt: 0, raf: 0, focus: null, els: null, selMode: "word",
+  pps: 70, pos: 0, playing: false, follow: true, synth: null, startedAt: 0, raf: 0, focus: null, els: null,
+  selMode: "word",       // what a click on a syllable takes: syllable, word, line or rest (all from there on)
+  full: false,           // chords and instrument tracks shown too
   scoreDirty: false, layoutDirty: false, tracksDirty: false, trackOpen: null,
   layoutFresh: false,   // an automatic layout that was never saved (saving it is offered, closing does not ask)
 };
-const DAW_LEFT = 84;      // the track names column
+let DAW_LEFT = 84;        // the track names column (narrower on a phone)
+const dawNarrow = window.matchMedia("(max-width: 900px), (max-height: 520px)");
+const dawTouch = window.matchMedia("(pointer: coarse)");
 
 const dawCount = () => daw.tl.vocal.length;
 const dawX = (t) => DAW_LEFT + t * daw.pps;
@@ -111,11 +116,12 @@ function startDaw({ ctx, job, item, origin, abc, lyrics, map, melisma = null, tr
     return false;
   }
   Object.assign(daw, { ctx, job, item, origin, abc, model, tl, lyrics, map, melisma, tracks, history: [], sel: new Set(), marked: new Set(), anchor: null, tray: null,
-    note: null, bars: null, pos: 0, focus: null, wordsKey: null, scoreDirty: false, layoutDirty: false, tracksDirty: false, trackOpen: null, layoutFresh: false });
+    note: null, bars: null, pos: 0, focus: null, wordsKey: null, scoreDirty: false, layoutDirty: false, tracksDirty: false, trackOpen: null, layoutFresh: false,
+    walk: null, multi: false, padMode: "note" });
   if (daw.map.length !== LyricsLayout.allSyllables(lyrics).length) daw.map = Align.autoAlign(tl, lyrics);
   // Zoom so a typical note is wide enough for its syllable.
   const lengths = tl.vocal.map((n) => n.t1 - n.t0).sort((a, b) => a - b);
-  daw.pps = lengths.length ? Math.max(40, Math.min(400, 34 / lengths[Math.floor(lengths.length / 2)])) : 70;
+  daw.pps = lengths.length ? Math.max(40, Math.min(400, (dawTouch.matches ? 44 : 34) / lengths[Math.floor(lengths.length / 2)])) : 70;
   const unit = ScoreModel.unitDenominator(model);
   // Lengthen/shorten steps a musician thinks in, as L: units (only the ones the grid can hold).
   $("daw-step").replaceChildren(...[[16, "1/16"], [8, "1/8"], [4, "1/4"]]
@@ -125,13 +131,18 @@ function startDaw({ ctx, job, item, origin, abc, lyrics, map, melisma = null, tr
   $("daw").classList.toggle("source-mode", ctx === "source");
   const laid = daw.design && daw.design.lyrics_layout && daw.design.lyrics_layout.at;
   dawMsg(ctx === "source" && !(laid && laid.length === daw.map.length) && daw.map.length
-    ? "Heceler melodinin cümlelerine göre otomatik yerleştirildi. Kelimeyi ya da satırı seçip doğru notaya sürükle; sonrakiler kendiliğinden kayar."
+    ? "Heceler melodiye otomatik yerleşti. Yanlış duran bir notaya ya da heceye dokun, tuşlarla düzelt."
     : "");
+  const full = localStorage.getItem("yue.dawFull");
+  daw.full = full != null ? full === "1" : tracks.length > 0 && !dawNarrow.matches;
+  $("daw").classList.toggle("no-side", dawNarrow.matches);
   closeTrackEditor();
   $("daw").showModal();
   renderDaw();
   renderDawWords();
   $("daw-scroll").scrollLeft = 0;
+  // The first sung note in view, ready to be corrected.
+  if (tl.vocal.length) scrollDawTo(tl.vocal[0].t0);
   return true;
 }
 
@@ -182,6 +193,8 @@ function trackName(track) {
 
 function renderDaw() {
   const { tl } = daw;
+  DAW_LEFT = dawNarrow.matches ? 40 : 84;
+  $("daw").style.setProperty("--daw-left", DAW_LEFT + "px");
   daw.ask = null;   // a question next to a note goes with the drawing it was asked on
   const words = LyricsLayout.layOut(daw.abc, daw.lyrics, LyricsLayout.normalize({ map: daw.map }));
   daw.words = words;
@@ -214,8 +227,10 @@ function renderDaw() {
   for (const section of daw.sections) {
     const block = el("div", "daw-section" + (section.sung ? " sung" : ""), {
       left: dawX(section.t0) + "px", width: (section.t1 - section.t0) * daw.pps - 2 + "px",
-    }, `${section.label || "adsız"} `);
-    block.append(Icons.node(section.sung ? "mic" : "piano"));
+    });
+    const name = el("span", null, null, `${section.label || "adsız"} `);   // stays in view while its section does
+    name.append(Icons.node(section.sung ? "mic" : "piano"));
+    block.append(name);
     block.title = `${planned ? "YuE2'ye gidecek bölüm" : "Notadaki bölüm"}: ${section.label || "adsız"}, ölçü ${section.from + 1}–${section.to + 1} (${section.sung ? "söylenen" : "yalnız enstrüman"}). Tıkla ya da sürükle: ölçüleri seç`;
     block.dataset.from = section.from;
     block.dataset.to = section.to;
@@ -224,7 +239,7 @@ function renderDaw() {
 
   // The song's chords (from the melody extraction): where each starts. They stay where they are in
   // the song when notes are edited; a paste moves the ones after it on with the music.
-  const chordLane = tl.chords.length ? lane("Akor", 20, "daw-chords") : null;
+  const chordLane = daw.full && tl.chords.length ? lane("Akor", 20, "daw-chords") : null;
   if (chordLane) {
     tl.chords.forEach((chord, i) => {
       const next = tl.chords[i + 1];
@@ -237,11 +252,13 @@ function renderDaw() {
 
   // Piano roll: vocal notes over faded instrument notes; vocal rests along the bottom.
   const pitches = [...tl.vocal, ...tl.ins].map((n) => n.midi);
-  const top = Math.max(...pitches, 72) + 2, low = Math.min(...pitches, 55) - 2;
+  let top = pitches.length ? Math.max(...pitches) + 3 : 75, low = pitches.length ? Math.min(...pitches) - 3 : 52;
+  while (top - low < 16) { top++; low--; }
   // The roll takes the height the other lanes leave free.
-  const trackHeight = daw.ctx === "source" ? 22 + daw.tracks.length * 30 : 0;
-  const free = $("daw-scroll").clientHeight - 26 - 24 - (chordLane ? 20 : 0) - 20 - 34 - 20 - trackHeight;
-  const row = Math.max(4, Math.min(16, Math.floor((free - 10) / (top - low + 1))));
+  const sylHeight = dawTouch.matches ? 46 : 34;
+  const trackHeight = daw.full && daw.ctx === "source" ? 22 + daw.tracks.length * 30 : 0;
+  const free = $("daw-scroll").clientHeight - 26 - 24 - (chordLane ? 20 : 0) - (daw.ctx === "source" ? 0 : 20) - sylHeight - 8 - trackHeight;
+  const row = Math.max(dawTouch.matches ? 10 : 5, Math.min(20, Math.floor((free - 10) / (top - low + 1))));
   const rollHeight = (top - low + 1) * row + 10;
   const roll = lane("Melodi", rollHeight, "daw-roll");
   daw.rollGeom = { el: roll, top, row };
@@ -295,7 +312,7 @@ function renderDaw() {
   });
 
   // Syllables: one block per syllable on its note (two on one note share it); held notes get a line.
-  const syl = lane("Hece", 34, "daw-syl-lane");
+  const syl = lane("Hece", sylHeight, "daw-syl-lane");
   words.slots.forEach((slot, n) => {
     const note = tl.vocal[n];
     if (!slot || !note) return;
@@ -334,7 +351,7 @@ function renderDaw() {
   lanes.append(...[ruler, sections, chordLane, roll, lyricLane, syl].filter(Boolean));
 
   // Instrument tracks (source songs only): what plays how, and where (painted bars).
-  if (daw.ctx === "source") {
+  if (daw.full && daw.ctx === "source") {
     const head = lane("", 22, "daw-tracks-head");
     const add = el("button", "daw-track-add", null, "+ İz ekle");
     add.type = "button";
@@ -473,8 +490,9 @@ function renderDawWords() {
     row.append(count);
     out.push(row);
   }
-  if (!lines.length) out.push(el("p", "muted small", null, "Bu bestenin sözü yok. «Sözü yaz» ile ekle; heceler melodiye kendiliğinden yerleşir."));
+  if (!lines.length) out.push(el("p", "muted small", null, "Bu bestenin sözü yok. «Yaz» sekmesinde yaz; heceler melodiye kendiliğinden yerleşir."));
   box.replaceChildren(...out);
+  if (document.activeElement !== $("daw-lyrics-text")) $("daw-lyrics-text").value = daw.lyrics;
   refreshDawWords();
 }
 
@@ -537,50 +555,18 @@ function compareText() {
 }
 
 function renderDawBar() {
-  const note = dawPicked();
-  const n = daw.sel.size;
-  $("daw-note-tools").classList.toggle("hidden", !note);
-  $("daw-bar-tools").classList.toggle("hidden", !!note || !daw.bars);
-  const compare = compareText();
-  $("daw-compare").classList.toggle("hidden", !!note || !!daw.bars || !compare.text);
-  Icons.set($("daw-compare"), compare.text ? (compare.warn ? "triangle-alert" : "check") : null, compare.text);
-  $("daw-compare").title = compare.text;
-  $("daw-compare").classList.toggle("warn", compare.warn);
-  if (note) {
-    const pick = daw.note;
-    const tied = note.tieOut || note.contIn ? " · ölçü çizgisinin üzerinden bağlı" : "";
-    $("daw-note-info").textContent = `${note.rest ? "Sus" : ScoreModel.pitchName(note)} · ${durationText(note.dur)} · ${pick.voice === "vocal" ? "Vokal" : "Enstrüman"}, ölçü ${pick.bar + 1}${tied}`;
-    $("daw-note-info").title = $("daw-note-info").textContent;
-    // Buttons that do not apply are dimmed, not hidden: the others keep their places.
-    for (const button of document.querySelectorAll("#daw-note-tools [data-note]")) {
-      const op = button.dataset.note;
-      button.disabled = ((op === "note" && !note.rest) || (op === "rest" && note.rest)
-        || (note.rest && ["up", "down", "octave-up", "octave-down", "shift-back", "shift-on", "insert"].includes(op)));
-    }
-  }
-  if (daw.bars && !note) {
-    const [a, b] = daw.bars;
-    $("daw-bar-info").textContent = a === b ? `Ölçü ${a + 1}` : `Ölçü ${a + 1}–${b + 1}`;
-  }
-  let info;
-  if (daw.tray != null) info = `«${daw.sylls[daw.tray].text}» hecesini koymak için bir vokal notasına tıkla.`;
-  else if (note) info = "↑/↓ yarım ses (Shift: oktav) · A/S (+/−) uzat/kısalt · ←/→ önceki/sonraki · D/F (Alt+←/→): devamıyla ötele · I: önüne nota ekle · Shift+sürükle: devamıyla taşı · Delete: sus · N: notaya çevir";
-  else if (daw.marked.size) info = `${daw.marked.size} nota seçili · ←/→ ötele (Alt: ince) · ↑/↓ yarım ses (Shift: oktav) · sürükle: sağa/sola · Delete: sil · ⌘X: kes · ⌘C: kopyala · sarı çizgiyi sürükle, ⌘V: oraya yapıştır (devamı ötelenir) · ⌘+tık: ekle/çıkar · sağ tık: menü, bölüm ata`;
-  else if (daw.bars) info = "Seçili ölçülere bölüm adı ver ya da söylenen ve çalınan notaları değiştir.";
-  else if (n) info = `${n} hece seçili · sürükle: bıraktığın notadan başlayarak notalara dizilir (Alt: aralıkları koru), önündekiler kayar · ←/→ bir nota kaydır · çift tık: harfleri düzelt · Delete: sil`;
-  else info = `Tıkla: ${daw.selMode === "word" ? "kelime" : "hece"} seç (Alt+tık: ${daw.selMode === "word" ? "tek hece" : "kelime"}) · boş yerden sürükle: alan seç (melodide: notaları seç, kes/kopyala/yapıştır) · Shift: aralık · ⌘/Ctrl: ekle · notaya tıkla: perde/süre · sürükle: taşı (Shift: devamıyla) · uçlarını çek: uzat/kısalt · melodide boş yere çift tık: yeni nota · hecenin uzatma ucunu sürükle: kaç notada söylensin · Boşluk: çal`;
-  $("daw-info").textContent = info;
   $("daw-undo").disabled = !daw.history.length;
   const grid = ScoreModel.gridCheck(daw.model);
   const loose = grid.offGrid + grid.meterChanges;
-  Icons.set($("daw-tidy"), "magnet", loose ? `Notaları hizala (${loose})` : "Notaları hizala");
-  $("daw-tidy").classList.toggle("attention", grid.notes > 0 && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges > 0));
+  const off = grid.notes > 0 && (grid.offGrid / grid.notes > 0.2 || grid.meterChanges > 0);
+  Icons.set($("daw-tidy"), "magnet", loose ? `Notaları vuruşa hizala (${loose} kaymış)` : "Notaları vuruşa hizala");
+  $("daw-tidy").classList.toggle("attention", off);
+  $("daw-more-btn").classList.toggle("attention", off);
   $("daw-save").disabled = !dawDirty() && !daw.layoutFresh;
-  $("daw-after").disabled = !n;
-  $("daw-origin").textContent = `Nota: ${daw.origin}${daw.scoreDirty ? " (değişti)" : ""}`;
+  $("daw-title").title = `${$("daw-title").textContent} · nota: ${daw.origin}${daw.scoreDirty ? " (değişti)" : ""}`;
   Icons.set($("daw-play"), daw.playing ? "pause" : "play");
   $("daw-time").textContent = `${fmtTime(daw.pos)} / ${fmtTime(daw.tl.duration)}`;
-  for (const button of document.querySelectorAll("#daw-selmode [data-mode]")) button.classList.toggle("on", button.dataset.mode === daw.selMode);
+  renderPad();
 }
 
 // ---- playhead and sound
@@ -677,15 +663,16 @@ function dawSeek(t) {
 // ---- editing
 
 function dawSnapshot() {
-  const { model, abc, tl, map, melisma, lyrics, note, bars, scoreDirty, layoutDirty, tracksDirty } = daw;
-  return { model, abc, tl, map, melisma, lyrics, note, bars, scoreDirty, layoutDirty, tracksDirty, tracks: JSON.parse(JSON.stringify(daw.tracks)) };
+  const { model, abc, tl, map, melisma, lyrics, note, bars, walk, scoreDirty, layoutDirty, tracksDirty } = daw;
+  return { model, abc, tl, map, melisma, lyrics, note, bars, walk, scoreDirty, layoutDirty, tracksDirty, tracks: JSON.parse(JSON.stringify(daw.tracks)) };
 }
 
-// A new syllable layout or lyrics.
+// A new syllable layout or lyrics (`melisma`: with the hand-set holds changed too).
 function dawChange(next) {
   daw.history.push(dawSnapshot());
   const lyricsChanged = next.lyrics !== daw.lyrics;
-  if (lyricsChanged) daw.melisma = LyricsLayout.carryBySyllable(daw.lyrics, next.lyrics, daw.melisma);
+  if (next.melisma) daw.melisma = next.melisma;
+  else if (lyricsChanged) daw.melisma = LyricsLayout.carryBySyllable(daw.lyrics, next.lyrics, daw.melisma);
   daw.map = next.map;
   daw.lyrics = next.lyrics;
   daw.layoutDirty = true;
@@ -696,12 +683,14 @@ function dawChange(next) {
 
 // A new score: the synth must be primed again and the syllables follow their notes by time
 // (or keep `keepMap`, when the notes stay in order and only one moved).
-// `lyrics`: new lyrics going with it (syllables taken out or put in with the notes).
-function dawScore(model, note, bars, keepMap, lyrics) {
+// `lyrics`: new lyrics going with it (syllables taken out or put in with the notes); `melisma`: the
+// hand-set holds on the new notes, for the syllables as they were before `lyrics`.
+function dawScore(model, note, bars, keepMap, lyrics, melisma) {
   const abc = ScoreModel.serialize(model).text;
   const tl = Timeline.build(abc);
   daw.history.push(dawSnapshot());
   const lyricsChanged = lyrics != null && lyrics !== daw.lyrics;
+  if (melisma) daw.melisma = melisma;
   if (lyricsChanged) {
     daw.melisma = LyricsLayout.carryBySyllable(daw.lyrics, lyrics, daw.melisma);
     daw.lyrics = lyrics;
@@ -713,7 +702,7 @@ function dawScore(model, note, bars, keepMap, lyrics) {
   if (daw.synth) { daw.synth.stop(); daw.synth = null; }
   const lost = map.filter((n) => n == null).length - daw.map.filter((n) => n == null).length;
   Object.assign(daw, { model, abc, tl, map, note, bars: bars === undefined ? daw.bars : bars, scoreDirty: true });
-  dawMsg(lost > 0 ? `${lost} hece notasız kaldı (aşağıdaki listede). Söz listesinden sürükleyip yerleştir ya da "Otomatik yerleştir"e bas.` : "");
+  dawMsg(lost > 0 ? `${lost} hece notasız kaldı (aşağıda sarı): heceye, sonra koyacağın notaya dokun.` : "");
   renderDaw();
   if (lyricsChanged) renderDawWords();
 }
@@ -723,37 +712,6 @@ const scoreLocked = () => {
   dawMsg("Bu düzenlemenin bir bestesi yok; nota yalnızca bir besteye kaydedilebilir.");
   return true;
 };
-
-const NOTE_OPS = {
-  up: ["pitch", { semitones: 1 }], down: ["pitch", { semitones: -1 }],
-  "octave-up": ["pitch", { semitones: 12 }], "octave-down": ["pitch", { semitones: -12 }],
-  longer: ["longer"], shorter: ["shorter"], rest: ["rest"], note: ["note"], split: ["split"], merge: ["merge"],
-};
-
-function dawNoteAction(name) {
-  const pick = daw.note;
-  if (!pick) return;
-  if (name === "prev" || name === "next") { stepDawNote(name === "next" ? 1 : -1); return; }
-  if (scoreLocked()) return;
-  const [op, arg] = NOTE_OPS[name] || [];
-  const item = !dawPicked().rest && daw.tl[pick.voice].find((n) => n.bar === pick.bar && n.k === pick.k);
-  if (item && (name === "shift-on" || name === "shift-back")) { shiftDawFrom(item, name === "shift-on" ? stepUnits() : -stepUnits()); return; }
-  if (item && name === "insert") { insertDawBefore(item); return; }
-  if (item && (op === "longer" || op === "shorter")) {
-    // A held note grows or shrinks at its end, over barlines too.
-    resizeDawNote(item, item.u0, op === "longer" ? item.u1 + stepUnits() : Math.max(item.u0 + 1, item.u1 - stepUnits()));
-    return;
-  }
-  if (!op) return;
-  try {
-    const result = ScoreModel.editNote(daw.model, pick.voice, { bar: pick.bar, note: pick.k }, op, { ...arg, step: Number($("daw-step").value) || 1 });
-    dawScore(result.model, { voice: pick.voice, bar: result.sel.bar, k: result.sel.note }, null);
-    const note = dawPicked();
-    if (note && !note.rest && (op === "pitch" || op === "note")) playPitch(note.midi);
-  } catch (error) {
-    dawMsg(error.message);
-  }
-}
 
 // ---- lengthening, moving on and adding notes
 
@@ -959,17 +917,19 @@ function placeDawNote(event) {
   } catch (error) { dawMsg(error.message); }
 }
 
-// The next or previous note or rest of the picked note's voice.
+// The next or previous note of the picked note's voice.
 function stepDawNote(direction) {
   const pick = daw.note;
-  const items = [...(pick.voice === "vocal" ? daw.tl.vocal : daw.tl.ins), ...daw.tl.rests[pick.voice]].sort((a, b) => a.u0 - b.u0);
-  const at = items.findIndex((x) => x.bar === pick.bar && x.k === pick.k);
-  const next = items[at + direction];
+  const here = [...daw.tl[pick.voice], ...daw.tl.rests[pick.voice]].find((x) => x.bar === pick.bar && x.k === pick.k);
+  const items = daw.tl[pick.voice].filter((x) => (direction > 0 ? x.u0 > here.u0 : x.u0 < here.u0));
+  const next = direction > 0 ? items[0] : items[items.length - 1];
   if (!next) return;
   pickDawNote(next);
 }
 
 function pickDawNote(item) {
+  if (daw.walk && item.voice === "vocal" && item.midi != null) { walkTo({ ...daw.walk, n: item.number }); return; }
+  daw.walk = null;
   daw.note = { voice: item.voice, bar: item.bar, k: item.k };
   daw.sel.clear();
   daw.marked.clear();
@@ -985,40 +945,48 @@ function pickDawNote(item) {
 
 function scrollDawTo(t) {
   const scroll = $("daw-scroll"), x = dawX(t);
-  if (x < scroll.scrollLeft + DAW_LEFT || x > scroll.scrollLeft + scroll.clientWidth - 60) scroll.scrollLeft = x - DAW_LEFT - 80;
-}
-
-// Puts the selection's span on the notes from note `start` and pushes the syllables in the way.
-function flowResult(base, start, keepShape) {
-  const out = Align.flow(base, [...daw.sel], start, dawCount(), keepShape);
-  return out;
+  if (x < scroll.scrollLeft + DAW_LEFT + 20 || x > scroll.scrollLeft + scroll.clientWidth - 90) scroll.scrollLeft = x - DAW_LEFT - Math.max(60, scroll.clientWidth * 0.3);
+  // Up and down too, when the melody is taller than the view.
+  const box = daw.els.lanes.querySelector(".picked, .daw-note.selected");
+  if (!box || scroll.scrollHeight <= scroll.clientHeight + 4) return;
+  const a = box.getBoundingClientRect(), v = scroll.getBoundingClientRect();
+  if (a.top < v.top + 40 || a.bottom > v.bottom - 60) scroll.scrollTop += (a.top + a.bottom - v.top - v.bottom) / 2;
 }
 
 function flowMessage(out) {
   const parts = [];
   if (out.pushed) parts.push(`${out.pushed} hece kaydırıldı`);
-  if (out.lost) parts.push(`${out.lost} hece notaların dışına taştı (aşağıdaki listede; geri alabilirsin)`);
+  if (out.shared) parts.push(`cümlenin ucunda ${out.shared} hece aynı notayı paylaşıyor`);
+  if (out.lost) parts.push(`${out.lost} hece notaların dışına taştı (aşağıda sarı; geri alabilirsin)`);
   return parts.join(" · ");
 }
 
-// ←/→: one note, keeping the selection's shape; the syllables in the way are pushed along.
+// One note left or right, keeping the selection's shape; the syllables in the way are pushed along
+// inside their own phrase.
 function moveDawSelection(delta) {
   if (!daw.sel.size) return;
   const first = Math.min(...daw.sel);
   const from = Align.range(first, Math.max(...daw.sel)).map((g) => daw.map[g]).find((n) => n != null);
   if (from == null) { dawMsg("Seçili heceler notada değil; sürükleyip bir notaya bırak."); return; }
   const lead = daw.map[first] != null ? daw.map[first] : from;
-  const out = flowResult(daw.map, lead + delta, true);
+  let out = Placing.move(daw.map, [...daw.sel], lead + delta, dawCount(), phraseZones(), true);
+  // "All from here on" with no room left at the end: only what is in the way moves.
+  if (typeof out === "string" && delta > 0 && daw.selMode === "rest") {
+    const word = Placing.move(daw.map, Align.wordOf(daw.sylls, first), lead + delta, dawCount(), phraseZones(), true);
+    if (typeof word !== "string") out = word;
+  }
   if (typeof out === "string") { dawMsg(out); return; }
   dawChange({ map: out.map, lyrics: daw.lyrics });
   dawMsg(flowMessage(out));
 }
 
-function editDawSyllable(g, anchor) {
+// A small text field over `anchor`; `run` gets what was typed when it changed.
+function askText(anchor, value, run) {
   const input = el("input", "daw-edit");
-  input.value = daw.sylls[g].text;
+  input.value = value;
   const box = anchor.getBoundingClientRect(), host = $("daw").getBoundingClientRect();
-  Object.assign(input.style, { left: box.left - host.left + "px", top: box.top - host.top + "px", width: Math.max(80, box.width + 30) + "px" });
+  const width = Math.max(110, box.width + 30);
+  Object.assign(input.style, { left: Math.max(4, Math.min(box.left - host.left, host.width - width - 4)) + "px", top: box.top - host.top + "px", width: width + "px" });
   $("daw").append(input);
   input.focus();
   input.select();
@@ -1028,12 +996,9 @@ function editDawSyllable(g, anchor) {
     done = true;
     input.remove();
     const text = input.value.trim();
-    if (!keep || text === daw.sylls[g].text) return;
-    if (text && ![...text].some((ch) => /\p{L}/u.test(ch))) { dawMsg("Hecede en az bir harf olmalı (silmek için boş bırak)."); return; }
-    daw.sel.clear();
-    if (daw.tray === g) daw.tray = null;
-    dawChange(LyricsLayout.editSyllable(daw.lyrics, daw.map, g, text, dawCount()));
-    dawMsg(text ? "Harfler düzeltildi. Hece sayısı değiştiyse yeni heceler sonraki boş notalara kondu." : "Hece silindi.");
+    if (!keep || text === value) return;
+    if (text && ![...text].some((ch) => /\p{L}/u.test(ch))) { dawMsg("En az bir harf olmalı (silmek için boş bırak)."); return; }
+    run(text);
   };
   input.addEventListener("keydown", (event) => {
     event.stopPropagation();
@@ -1041,6 +1006,15 @@ function editDawSyllable(g, anchor) {
     if (event.key === "Escape") { event.preventDefault(); finish(false); }
   });
   input.addEventListener("blur", () => finish(true));
+}
+
+function editDawSyllable(g, anchor) {
+  askText(anchor, daw.sylls[g].text, (text) => {
+    daw.sel.clear();
+    if (daw.tray === g) daw.tray = null;
+    dawChange(LyricsLayout.editSyllable(daw.lyrics, daw.map, g, text, dawCount()));
+    dawMsg(text ? "Harfler düzeltildi." : "Hece silindi.");
+  });
 }
 
 function deleteDawSelection() {
@@ -1052,13 +1026,19 @@ function deleteDawSelection() {
   dawMsg("Seçili heceler sözden silindi (geri alınabilir).");
 }
 
-// What a click on syllable g selects: its word, or the syllable alone (the other with Alt).
+// What a click on syllable g selects: the syllable, its word, its line or everything from its word on
+// (Alt: the syllable alone; the word when single syllables are being taken).
 function clickUnit(g, event) {
-  const word = (daw.selMode === "word") !== !!event.altKey;
-  return word ? Align.wordOf(daw.sylls, g) : [g];
+  const mode = !(event && event.altKey) ? daw.selMode : daw.selMode === "syllable" ? "word" : "syllable";
+  if (mode === "syllable") return [g];
+  const word = Align.wordOf(daw.sylls, g);
+  if (mode === "rest") return Align.range(word[0], daw.sylls.length - 1);
+  if (mode === "line") return Align.lyricLines(daw.lyrics).lines.find((line) => line.gs.includes(g)).gs;
+  return word;
 }
 
 function selectDaw(g, event, unit = clickUnit(g, event)) {
+  daw.walk = null;
   daw.tray = null;
   daw.marked.clear();
   daw.note = null;
@@ -1069,10 +1049,10 @@ function selectDaw(g, event, unit = clickUnit(g, event)) {
   } else if (event.metaKey || event.ctrlKey) {
     const on = unit.every((x) => daw.sel.has(x));
     for (const x of unit) if (on) daw.sel.delete(x); else daw.sel.add(x);
-    daw.anchor = unit[0];
+    daw.anchor = unit.includes(g) ? g : unit[0];
   } else {
-    if (!unit.every((x) => daw.sel.has(x))) daw.sel = new Set(unit);
-    daw.anchor = unit[0];
+    if (!daw.sel.has(g) || !unit.every((x) => daw.sel.has(x))) daw.sel = new Set(unit);
+    daw.anchor = unit.includes(g) ? g : unit[0];
   }
 }
 
@@ -1294,8 +1274,9 @@ function copyDawNotes() {
   return true;
 }
 
-// Delete (or cut): rests take the notes' places, nothing else moves; the syllables on them go out
-// of the lyrics too (a cut keeps them to paste).
+// Delete (or cut): rests take the notes' places, nothing else moves. Words outlive an extra note: when
+// something of the phrase is left, its syllables go on the notes around (Placing.dropNotes). A phrase
+// deleted whole, and everything cut, takes its syllables out of the lyrics (a cut keeps them to paste).
 function deleteDawNotes(cut) {
   const pick = markedPick();
   const count = pick.vocal.length + pick.ins.length;
@@ -1304,18 +1285,36 @@ function deleteDawNotes(cut) {
     if (cut) dawClip = makeClip(pick);
     const model = ScoreModel.removeNotes(ScoreModel.removeNotes(daw.model, "vocal", pick.vocal), "ins", pick.ins);
     const gone = daw.tl.vocal.filter((n) => pick.vocal.includes(n.u0)).map((n) => n.number);
-    let next = { lyrics: daw.lyrics, map: daw.map };
-    const words = daw.map.map((m, g) => (m != null && gone.includes(m) ? g : -1)).filter((g) => g >= 0);
-    for (const g of [...words].reverse()) next = LyricsLayout.editSyllable(next.lyrics, next.map, g, "", dawCount());
+    const zones = Align.phrases(daw.tl).map((p) => ({ lo: p.notes[0], hi: p.notes[p.notes.length - 1], notes: p.notes, whole: p.notes.every((n) => gone.includes(n)) }));
+    const leaves = (n) => cut || zones.some((z) => z.whole && z.notes.includes(n));
+    const words = daw.map.map((m, g) => (m != null && gone.includes(m) && leaves(m) ? g : -1)).filter((g) => g >= 0);
+    // The notes out one by one from the last; the phrases shrink with them.
+    let layout = { map: daw.map.map((m, g) => (words.includes(g) ? null : m)), melisma: daw.melisma }, left = dawCount(), shared = 0, moved = 0;
+    for (const n of [...gone].reverse()) {
+      left--;
+      const zone = zones.find((z) => z.lo <= n && n <= z.hi);
+      zone.hi--;
+      for (const z of zones) if (z.lo > n) { z.lo--; z.hi--; }
+      const out = Placing.dropNotes(layout, n, 1, left, zone.hi >= zone.lo ? [zone.lo, zone.hi] : null, false);
+      layout = { map: out.map, melisma: out.melisma };
+      shared += out.shared;
+      moved += out.moved;
+    }
+    let next = { lyrics: daw.lyrics, map: layout.map };
+    for (const g of [...words].reverse()) next = LyricsLayout.editSyllable(next.lyrics, next.map, g, "", left);
     // Lines left with nothing on them go, and the spaces left where the syllables were.
     const lyrics = words.length
       ? next.lyrics.replace(/^[ \t]+$\n?/gm, "").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/(\S)[ \t]{2,}(?=\S)/g, "$1 ")
       : daw.lyrics;
-    const map = next.map.map((m) => (m == null ? null : m - gone.filter((x) => x < m).length));
+    const from = Math.min(...pick.vocal, ...pick.ins), voice = pick.vocal.length ? "vocal" : "ins";
     daw.marked.clear();
-    dawScore(model, null, null, map, lyrics);
-    const said = $("daw-msg").textContent;
-    dawMsg(`${count} nota${words.length ? ` ve üzerlerindeki ${words.length} hece` : ""} ${cut ? "kesildi; sarı çizgiyi yapıştıracağın yere çek, ⌘V" : "silindi"} (geri alınabilir).${said ? " " + said : ""}`);
+    daw.multi = false;
+    dawScore(model, null, null, next.map, lyrics, layout.melisma);
+    // The next note is picked, to go on correcting from there.
+    const after = !cut && (daw.tl[voice].find((n) => n.u0 >= from) || daw.tl[voice][daw.tl[voice].length - 1]);
+    if (after) { daw.note = { voice, bar: after.bar, k: after.k }; dawSeek(after.t0); renderDaw(); }
+    const kept = moved + shared;
+    dawMsg(`${count > 1 ? `${count} nota` : "Nota"}${words.length ? ` ve üzerindeki ${words.length} hece` : ""} ${cut ? "kesildi; sarı çizgiyi yapıştıracağın yere çek, ⌘V" : "silindi"}${kept ? `; ${kept === 1 ? "hecesi" : `${kept} hece`} ${shared ? "yandaki notaya geçti" : "sonraki notaya geçti"}` : ""}.`);
   } catch (error) { dawMsg(error.message); }
 }
 
@@ -1779,9 +1778,32 @@ function paintTrack(event, k) {
   window.addEventListener("pointerup", up);
 }
 
-$("daw-scroll").addEventListener("pointerdown", (event) => {
+// A finger scrolls the timeline; a tap picks what is under it, and only what is already picked is
+// dragged. So a touch anywhere else waits until it is lifted: if it has not moved it was a click.
+const DAW_ARMED = ".daw-note.picked, .daw-ins.picked, .daw-note.marked, .daw-ins.marked, .daw-syl.selected, .daw-playhead-grip, .daw-ruler, .daw-track-block";
+function onPress(node, armed, press) {
+  node.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch" || event.target.closest(armed)) { press(event); return; }
+    if (!event.isPrimary) return;
+    const done = (e) => {
+      window.removeEventListener("pointerup", done);
+      window.removeEventListener("pointercancel", done);
+      if (e.type !== "pointerup" || Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) > 10 || !event.target.isConnected) return;
+      press(event);
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: event.clientX, clientY: event.clientY }));
+    };
+    window.addEventListener("pointerup", done);
+    window.addEventListener("pointercancel", done);
+  });
+}
+// A drag the system takes away ends where it is.
+window.addEventListener("pointercancel", (event) => {
+  if ($("daw").open) window.dispatchEvent(new PointerEvent("pointerup", { clientX: event.clientX, clientY: event.clientY }));
+});
+
+onPress($("daw-scroll"), DAW_ARMED, (event) => {
   const target = event.target;
-  if (target === event.currentTarget) { daw.follow = false; return; }   // its scrollbar
+  if (target === $("daw-scroll")) { daw.follow = false; return; }   // its scrollbar
   closeDawMenu();
   if (event.button !== 0) return;   // a right click opens the menu
   if (target.closest(".daw-ask")) return;   // its buttons answer on click
@@ -1810,15 +1832,15 @@ $("daw-scroll").addEventListener("pointerdown", (event) => {
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      dawMsg("");
       if (!moved) daw.bars = block ? [Number(block.dataset.from), Number(block.dataset.to)] : [first, first];
       const run = daw.sections.find((s) => s.from === daw.bars[0]);
       if (run && run.label && [...$("daw-label-name").options].some((o) => o.value === run.label)) $("daw-label-name").value = run.label;
       renderDaw();
     };
-    daw.note = null;
+    Object.assign(daw, { note: null, walk: null, tray: null });
     daw.sel.clear();
     daw.marked.clear();
-    daw.tray = null;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     return;
@@ -1830,8 +1852,10 @@ $("daw-scroll").addEventListener("pointerdown", (event) => {
   const sylBlock = target.closest(".daw-syl");
   if (sylBlock) {
     const g = Number(sylBlock.dataset.g);
-    const hadNote = !!daw.note || !!daw.bars;
+    if (daw.walk) { walkTo({ ...daw.walk, g }); return; }
+    const hadNote = !!daw.note || !!daw.bars || daw.marked.size > 0;
     selectDaw(g, event);
+    dawMsg("");
     if (hadNote) renderDaw(); else refreshDawSelection();
     if (event.shiftKey || event.metaKey || event.ctrlKey || !daw.sel.has(g)) return;
     dragSelection(event, g);
@@ -1853,14 +1877,16 @@ $("daw-scroll").addEventListener("pointerdown", (event) => {
     if (daw.tray != null && noteBox.dataset.n != null) {
       const out = Align.flow(daw.map, [daw.tray], Number(noteBox.dataset.n), dawCount());
       if (typeof out === "string") { dawMsg(out); return; }
+      const placed = daw.tray;
       daw.tray = null;
+      daw.sel = new Set([placed]);
       dawChange({ map: out.map, lyrics: daw.lyrics });
       dawMsg(flowMessage(out));
       return;
     }
     const { voice } = noteBox.dataset, bar = Number(noteBox.dataset.bar), k = Number(noteBox.dataset.k);
     const item = [...daw.tl[voice], ...daw.tl.rests[voice]].find((x) => x.bar === bar && x.k === k);
-    if (item && item.midi != null && (event.metaKey || event.ctrlKey)) {
+    if (item && item.midi != null && (event.metaKey || event.ctrlKey || daw.multi)) {
       // ⌘/Ctrl+click: the note in or out of the picked notes (the clicked one comes along).
       if (daw.note && !daw.marked.size) { const p = markedPick(); for (const v of ["vocal", "ins"]) for (const u of p[v]) daw.marked.add(`${v}:${u}`); }
       const key = noteKey(item);
@@ -1906,7 +1932,7 @@ $("daw-scroll").addEventListener("dblclick", (event) => {
 
 // The lyrics panel: a click selects a word (a line by its grip, a section by its name); dragging
 // takes the selection onto the timeline.
-$("daw-words").addEventListener("pointerdown", (event) => {
+onPress($("daw-words"), ".never", (event) => {
   const word = event.target.closest(".dw-word"), grip = event.target.closest(".dw-grip"), head = event.target.closest(".dw-section");
   if (!word && !grip && !head) return;
   event.preventDefault();
@@ -1922,6 +1948,7 @@ $("daw-words").addEventListener("pointerdown", (event) => {
   window.addEventListener("pointerup", (e) => {
     if (Math.hypot(e.clientX - x0, e.clientY - y0) >= 4) return;
     const placed = unit.map((g) => daw.map[g]).find((n) => n != null);
+    if (dawNarrow.matches) showDawSide(false);
     if (placed != null) scrollDawTo(daw.tl.vocal[placed].t0);
   }, { once: true });
   if (event.shiftKey || event.metaKey || event.ctrlKey || !daw.sel.size) return;
@@ -1934,68 +1961,6 @@ $("daw-words").addEventListener("dblclick", (event) => {
   const block = daw.els.sylls.get(g);
   if (block) editDawSyllable(g, block);
 });
-
-$("daw").addEventListener("keydown", (event) => {
-  if (/^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
-  const mod = event.metaKey || event.ctrlKey;
-  if (event.key === " ") { event.preventDefault(); dawPlay(); return; }
-  if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); $("daw-undo").click(); return; }
-  if (daw.ask && (event.key === "Enter" || event.key === "Escape")) {
-    event.preventDefault();
-    const choice = daw.ask.find((c) => c.key === event.key);
-    closeAskDaw();
-    if (choice) choice.run();
-    return;
-  }
-  if (event.key === "Escape" && document.querySelector(".daw-menu")) { event.preventDefault(); closeDawMenu(); return; }
-  if (mod && !event.shiftKey && !event.altKey) {
-    const key = event.key.toLowerCase();
-    const notes = daw.marked.size || (daw.note && dawPicked() && !dawPicked().rest);
-    if (key === "c" && notes) { event.preventDefault(); copyDawNotes(); return; }
-    if (key === "x" && notes) { event.preventDefault(); deleteDawNotes(true); return; }
-    if (key === "v") { event.preventDefault(); pasteDawNotes(); return; }
-  }
-  if (daw.marked.size && !mod && /^Arrow/.test(event.key)) {
-    event.preventDefault();
-    const fine = event.altKey ? 1 : stepUnits();
-    if (event.key === "ArrowLeft") moveMarked(-fine, 0);
-    else if (event.key === "ArrowRight") moveMarked(fine, 0);
-    else moveMarked(0, (event.key === "ArrowUp" ? 1 : -1) * (event.shiftKey ? 12 : 1));
-    return;
-  }
-  if ((event.key === "Delete" || event.key === "Backspace") && daw.marked.size) { event.preventDefault(); deleteDawNotes(false); return; }
-  if (event.key === "Escape" && (daw.sel.size || daw.marked.size || daw.tray != null || daw.note || daw.bars || daw.trackOpen != null)) {
-    event.preventDefault();
-    closeTrackEditor();
-    Object.assign(daw, { tray: null, note: null, bars: null });
-    daw.sel.clear();
-    daw.marked.clear();
-    renderDaw();
-    return;
-  }
-  if (daw.note) {
-    if (mod) return;
-    const name = {
-      ArrowUp: event.shiftKey ? "octave-up" : "up", ArrowDown: event.shiftKey ? "octave-down" : "down",
-      ArrowLeft: event.altKey ? "shift-back" : "prev", ArrowRight: event.altKey ? "shift-on" : "next", "+": "longer", "=": "longer", "-": "shorter",
-      Delete: "rest", Backspace: "rest", n: "note", N: "note", i: "insert", I: "insert",
-      a: "longer", A: "longer", s: "shorter", S: "shorter", d: "shift-back", D: "shift-back", f: "shift-on", F: "shift-on",
-    }[event.key];
-    if (name) { event.preventDefault(); dawNoteAction(name); }
-    return;
-  }
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); moveDawSelection(event.key === "ArrowRight" ? 1 : -1); }
-  else if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteDawSelection(); }
-  else if (event.key === "Enter" && daw.sel.size === 1) { event.preventDefault(); const g = [...daw.sel][0]; if (daw.els.sylls.get(g)) editDawSyllable(g, daw.els.sylls.get(g)); }
-  else if (event.key.toLowerCase() === "w" && !mod) { daw.selMode = daw.selMode === "word" ? "syllable" : "word"; renderDawBar(); }
-});
-
-for (const button of document.querySelectorAll("#daw-note-tools [data-note]")) {
-  button.addEventListener("click", () => dawNoteAction(button.dataset.note));
-}
-for (const button of document.querySelectorAll("#daw-selmode [data-mode]")) {
-  button.addEventListener("click", () => { daw.selMode = button.dataset.mode; renderDawBar(); });
-}
 
 $("daw-set-section").addEventListener("click", () => {
   if (!daw.bars || scoreLocked()) return;
@@ -2036,20 +2001,32 @@ $("daw-scroll").addEventListener("wheel", (event) => {
   event.preventDefault();
   zoomDaw(Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0025)), event.clientX);
 }, { passive: false });
-$("daw-after").addEventListener("click", () => {
-  const first = Math.min(...daw.sel);
-  daw.sel = new Set(Align.range(first, daw.map.length - 1));
-  refreshDawSelection();
-});
+// Two fingers zoom too.
+let dawPinch = null;
+$("daw-scroll").addEventListener("touchstart", (event) => {
+  const [a, b] = event.touches;
+  dawPinch = b ? { gap: Math.max(20, Math.abs(a.clientX - b.clientX)), pps: daw.pps, frame: 0 } : null;
+}, { passive: true });
+$("daw-scroll").addEventListener("touchmove", (event) => {
+  const [a, b] = event.touches;
+  if (!dawPinch || !b) return;
+  if (event.cancelable) event.preventDefault();
+  const pinch = dawPinch, to = pinch.pps * Math.max(20, Math.abs(a.clientX - b.clientX)) / pinch.gap, mid = (a.clientX + b.clientX) / 2;
+  cancelAnimationFrame(pinch.frame);
+  pinch.frame = requestAnimationFrame(() => zoomDaw(to / daw.pps, mid));
+}, { passive: false });
 $("daw-undo").addEventListener("click", () => {
   const last = daw.history.pop();
   if (!last) return;
   if (last.abc !== daw.abc) { dawPause(); if (daw.synth) { daw.synth.stop(); daw.synth = null; } }
   const lyricsChanged = last.lyrics !== daw.lyrics;
   Object.assign(daw, last);
-  daw.sel.clear();
+  if (lyricsChanged) { daw.sel.clear(); $("daw-lyrics-text").value = daw.lyrics; }
+  if (daw.note) daw.sel.clear();
   daw.marked.clear();
+  if (daw.walk) walkSelect();
   closeTrackEditor();
+  dawMsg("Geri alındı.");
   renderDaw();
   if (lyricsChanged) renderDawWords();
 });
@@ -2062,38 +2039,97 @@ $("daw-midi-file").addEventListener("change", async (event) => {
   if (file) importDawMidi(new Uint8Array(await file.arrayBuffer()), file.name);
 });
 $("daw-auto").addEventListener("click", () => {
-  if (!confirm("Heceler melodinin cümlelerine göre yeniden yerleşsin mi? (Harf düzeltmeleri kalır; geri alınabilir.)")) return;
   daw.sel.clear();
-  dawChange({ map: Align.autoAlign(daw.tl, daw.lyrics), lyrics: daw.lyrics });
+  daw.walk = null;
+  dawChange({ map: Align.autoAlign(daw.tl, daw.lyrics), lyrics: daw.lyrics, melisma: daw.melisma.map(() => null) });
+  dawMsg("Sözler melodinin cümlelerine göre baştan yerleşti; beğenmezsen Geri al.");
 });
 
-// ---- the lyrics text
+// ---- the lyrics text: what is typed is on the notes at once
 
-$("daw-lyrics-edit").addEventListener("click", () => {
-  $("daw-lyrics-text").value = daw.lyrics;
-  $("daw-side").classList.add("editing");
-  $("daw-lyrics-text").focus();
-});
-$("daw-lyrics-cancel").addEventListener("click", () => $("daw-side").classList.remove("editing"));
-$("daw-lyrics-apply").addEventListener("click", () => {
-  const text = $("daw-lyrics-text").value.trim();
-  $("daw-side").classList.remove("editing");
+// Lyrics `text` in place of the ones in `base` ({ lyrics, map, melisma }): the syllables that were there
+// keep their notes (a corrected one too), new ones go in between them; lyrics with little left of the
+// old ones are laid out anew.
+function relay(base, text) {
+  const total = LyricsLayout.allSyllables(text).length, count = dawCount();
+  const carried = total ? LyricsLayout.carryLayout(base.lyrics, text, base.map, count) : null;
+  if (!carried || carried.kept < 0.4 * Math.min(total, base.map.length)) {
+    return { lyrics: text, map: total ? Align.autoAlign(daw.tl, text, { early: total < 0.7 * count }) : [], melisma: new Array(total).fill(null) };
+  }
+  return { lyrics: text, ...Placing.settle({ map: carried.map, melisma: LyricsLayout.carryBySyllable(base.lyrics, text, base.melisma) }, count) };
+}
+
+const dawTyping = { timer: 0, base: null, last: null };
+function typeDawLyrics() {
+  clearTimeout(dawTyping.timer);
+  const text = $("daw-lyrics-text").value.trimEnd();
   if (text === daw.lyrics) return;
-  // The syllables that were there keep their notes (a corrected one too); new ones go on the empty
-  // notes where they are put in. Only lyrics with nothing left of the old ones are laid out anew.
-  const carried = LyricsLayout.carryLayout(daw.lyrics, text, daw.map, daw.tl.vocal.length);
-  dawChange({ map: carried ? carried.map : Align.autoAlign(daw.tl, text), lyrics: text });
-  if (!carried) { dawMsg("Söz baştan değişti; heceler melodiye yeniden yerleştirildi."); return; }
-  const parts = [`${carried.kept} hece yerinde kaldı`];
-  if (carried.placed) parts.push(`${carried.placed} yeni hece boş notalara yerleşti`);
-  if (carried.loose) parts.push(`${carried.loose} yeni hece için boş nota yok: aşağıda, sürükleyip yerleştir`);
-  dawMsg(`Söz güncellendi; ${parts.join(", ")}.`);
+  // One step to undo for everything typed in a row, always laid from how it was before it: letters
+  // half typed do not move anything for good.
+  if (!dawTyping.base || dawTyping.last !== daw.map) {
+    dawTyping.base = { lyrics: daw.lyrics, map: daw.map, melisma: daw.melisma };
+    daw.history.push(dawSnapshot());
+  }
+  Object.assign(daw, relay(dawTyping.base, text), { layoutDirty: true, tray: null, walk: null });
+  dawTyping.last = daw.map;
+  daw.sel.clear();
+  dawMsg("");
+  renderDaw();
+  renderDawWords();
+  showDawCaret();
+}
+// The word the caret is in, shown on the timeline.
+function showDawCaret() {
+  const at = $("daw-lyrics-text").selectionStart;
+  const g = daw.sylls.findIndex((s) => s.from <= at && at <= s.to);
+  if (g < 0 || daw.walk || $("daw-lyrics-text").value.trimEnd() !== daw.lyrics) return;
+  Object.assign(daw, { note: null, bars: null, tray: null });
+  daw.marked.clear();
+  daw.sel = new Set(Align.wordOf(daw.sylls, g));
+  daw.anchor = g;
+  renderDaw();
+  const n = daw.map[g];
+  if (n == null) return;
+  if (!daw.playing) dawSeek(daw.tl.vocal[n].t0);
+  scrollDawTo(daw.tl.vocal[n].t0);
+}
+$("daw-lyrics-text").addEventListener("input", () => { clearTimeout(dawTyping.timer); dawTyping.timer = setTimeout(typeDawLyrics, 200); });
+$("daw-lyrics-text").addEventListener("blur", () => { typeDawLyrics(); dawTyping.base = null; });
+$("daw-lyrics-text").addEventListener("click", showDawCaret);
+$("daw-lyrics-text").addEventListener("keyup", (event) => { if (/^(Arrow|Home|End|Page)/.test(event.key)) showDawCaret(); });
+
+for (const button of document.querySelectorAll("#daw-side-tabs [data-tab]")) {
+  button.addEventListener("click", () => {
+    $("daw-side").classList.toggle("editing", button.dataset.tab === "write");
+    for (const other of document.querySelectorAll("#daw-side-tabs [data-tab]")) other.classList.toggle("on", other === button);
+  });
+}
+function showDawSide(on) {
+  $("daw").classList.toggle("no-side", !on);
+  $("daw-side-toggle").setAttribute("aria-pressed", String(on));
+  renderDaw();
+}
+$("daw-side-toggle").addEventListener("click", () => showDawSide($("daw").classList.contains("no-side")));
+$("daw-side-close").addEventListener("click", () => showDawSide(false));
+
+// ---- the occasional tools, under one menu
+
+$("daw-more-btn").addEventListener("click", (event) => {
+  event.stopPropagation();   // the page closes its menus on any click
+  const was = $("daw-more").classList.contains("hidden");
+  closeMenus();
+  $("daw-more").classList.toggle("hidden", !was);
+  $("daw-more-btn").setAttribute("aria-expanded", String(was));
+  Icons.set($("daw-full"), daw.full ? "check" : "guitar", daw.full ? "Akorlar ve enstrüman izleri görünüyor" : "Akorları ve enstrüman izlerini göster");
 });
-$("daw-side-toggle").addEventListener("click", () => {
-  const hidden = $("daw").classList.toggle("no-side");
-  Icons.set($("daw-side-toggle"), hidden ? "panel-right-open" : "panel-right-close");
+$("daw-full").addEventListener("click", () => {
+  daw.full = !daw.full;
+  localStorage.setItem("yue.dawFull", daw.full ? "1" : "0");
+  closeTrackEditor();
   renderDaw();
 });
+$("daw-help-open").addEventListener("click", () => $("daw-help").showModal());
+$("daw-help-close").addEventListener("click", () => $("daw-help").close());
 
 // ---- tracks
 
@@ -2207,6 +2243,7 @@ $("daw-preview").addEventListener("click", () => {
 // ---- saving
 
 $("daw-save").addEventListener("click", async () => {
+  typeDawLyrics();
   const notes = [];
   $("daw-save").disabled = true;
   const at = () => Timeline.onsets(daw.tl, daw.map);
@@ -2276,6 +2313,7 @@ $("daw-save").addEventListener("click", async () => {
 const fmtStamp = (seconds) => new Date(seconds * 1000).toLocaleString("tr-TR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function closeDaw() {
+  typeDawLyrics();
   if (dawDirty() && !confirm("Kaydedilmemiş değişiklikler silinsin mi?")) return;
   dawPause();
   if (daw.synth) { daw.synth.stop(); daw.synth = null; }
@@ -2294,3 +2332,14 @@ $("daw-close").addEventListener("click", closeDaw);
 $("daw").addEventListener("cancel", (event) => { event.preventDefault(); closeDaw(); });
 $("score-daw").addEventListener("click", openDaw);
 window.addEventListener("resize", () => { if ($("daw").open) renderDaw(); });
+// The on-screen keyboard takes the lower half of a phone: the editor keeps to what is left of it.
+if (window.visualViewport) {
+  const fit = () => {
+    const view = window.visualViewport, short = dawNarrow.matches && view.scale < 1.05 && window.innerHeight - view.height > 80;
+    $("daw").style.height = short ? `${view.height}px` : "";
+    $("daw").style.top = short ? `${view.offsetTop}px` : "";
+    if ($("daw").open) renderDaw();
+  };
+  window.visualViewport.addEventListener("resize", fit);
+  window.visualViewport.addEventListener("scroll", () => { if ($("daw").style.height) $("daw").style.top = `${window.visualViewport.offsetTop}px`; });
+}

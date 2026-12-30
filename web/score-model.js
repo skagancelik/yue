@@ -767,6 +767,102 @@ const ScoreModel = (() => {
     return { model: out, sel: noteAt(out, voice, u0) };
   }
 
+  // ---- quick corrections (the editor's key pad): only the note and the ones touching it change, so
+  // the rest of the song stays on its beats. Each returns { model, sel, … } or throws a message.
+  const unitDenominator = (model) => Number((headerField(model, "L").split("/")[1]) || 8);
+  const sixteenthOf = (model) => Math.max(1, Math.floor(unitDenominator(model) / 16));
+  function lineAt(model, voice, u0) {
+    const { notes } = voiceLine(model, voice);
+    const at = notes.findIndex((n) => n.u0 === u0);
+    if (at < 0) throw new Error("Nota bulunamadı");
+    return { notes: notes.map((n) => ({ ...n })), at };
+  }
+  const written = (model, voice, notes, u0) => {
+    const out = writeLine(model, voice, notes);
+    return { model: out, sel: noteAt(out, voice, u0), u0 };
+  };
+
+  // The note at u0 starts `by` units later (or earlier, by < 0). Notes that touched stay touching:
+  // the one before is lengthened or shortened up to it, and its own end stays where the next one
+  // starts; in front of a rest the note moves whole.
+  function nudgeNote(model, voice, u0, by) {
+    const { notes, at } = lineAt(model, voice, u0);
+    const least = sixteenthOf(model);
+    const note = notes[at], prev = notes[at - 1], next = notes[at + 1];
+    const end = note.u0 + note.dur, to = u0 + by;
+    if (to < 0) throw new Error("Şarkının başına dayandı");
+    const touchedPrev = prev && prev.u0 + prev.dur === u0;
+    if (prev && (touchedPrev || prev.u0 + prev.dur > to)) {
+      if (to - prev.u0 < Math.min(least, prev.dur)) throw new Error("Önceki notaya dayandı; daha fazla geri gidemez");
+      prev.dur = to - prev.u0;
+    }
+    let z = end + by;
+    if (next && next.u0 === end) z = end;
+    else if (next && z > next.u0) z = next.u0;
+    if (z - to < Math.min(least, note.dur)) {
+      // Too short to give up its start: it moves whole and the next note starts later instead.
+      z = end + by;
+      if (!next || next.u0 + next.dur - z < least) throw new Error("Sonraki notaya dayandı; adımı küçült ya da «Devamıyla»yı aç");
+      next.dur -= z - next.u0;
+      next.u0 = z;
+    }
+    Object.assign(note, { u0: to, dur: z - to });
+    return written(model, voice, notes, to);
+  }
+
+  // The note at u0 ends `by` units later or earlier. Longer over the next note, that one starts later
+  // (trimmed: true); shorter leaves a rest.
+  function stretchNote(model, voice, u0, by) {
+    const { notes, at } = lineAt(model, voice, u0);
+    const least = sixteenthOf(model);
+    const note = notes[at], next = notes[at + 1];
+    if (note.dur + by < Math.min(least, note.dur) || note.dur + by < 1) throw new Error("Daha fazla kısaltılamaz");
+    note.dur += by;
+    const end = note.u0 + note.dur;
+    let trimmed = false;
+    if (next && next.u0 < end) {
+      if (next.u0 + next.dur - end < least) throw new Error("Sonraki nota çok kısalır; onunla birleştir ya da «Devamıyla»yı aç");
+      next.dur -= end - next.u0;
+      next.u0 = end;
+      trimmed = true;
+    }
+    return { ...written(model, voice, notes, u0), trimmed };
+  }
+
+  // The notes of `voice` from the first to the last of `u0s` made one, at the first one's pitch;
+  // with one note, it and the next. `gone`: how many notes went into it.
+  function joinNotes(model, voice, u0s) {
+    const { notes, at } = lineAt(model, voice, Math.min(...u0s));
+    const last = u0s.length > 1 ? notes.findIndex((n) => n.u0 === Math.max(...u0s)) : at + 1;
+    if (!notes[last]) throw new Error("Birleşecek sonraki nota yok");
+    notes[at].dur = notes[last].u0 + notes[last].dur - notes[at].u0;
+    notes.splice(at + 1, last - at);
+    return { ...written(model, voice, notes, notes[at].u0), gone: last - at };
+  }
+
+  // The note at u0 made two of the same pitch, cut in its middle (on the sixteenth grid when it can).
+  function splitNote(model, voice, u0) {
+    const { notes, at } = lineAt(model, voice, u0);
+    const note = notes[at], grid = sixteenthOf(model);
+    if (note.dur < 2) throw new Error("Bu nota bölünemeyecek kadar kısa");
+    const half = Math.max(1, note.dur >= 2 * grid ? Math.round(note.dur / 2 / grid) * grid : Math.floor(note.dur / 2));
+    notes.splice(at + 1, 0, { u0: u0 + half, dur: note.dur - half, midi: note.midi });
+    note.dur = half;
+    return written(model, voice, notes, u0);
+  }
+
+  // A new note right after the note at u0, `dur` long, in the silence that follows it (as much as
+  // there is); null when the next note follows at once.
+  function addAfter(model, voice, u0, dur) {
+    const { notes, at } = lineAt(model, voice, u0);
+    const from = notes[at].u0 + notes[at].dur, next = notes[at + 1];
+    const total = voiceLine(model, voice).total;
+    const room = (next ? next.u0 : Math.max(total, from + dur)) - from;
+    if (room < 1) return null;
+    notes.splice(at + 1, 0, { u0: from, dur: Math.min(dur, room), midi: notes[at].midi });
+    return written(model, voice, notes, from);
+  }
+
   // The notes of `voice` starting on the units in `u0s` taken out; rests take their place.
   function removeNotes(model, voice, u0s) {
     const drop = new Set(u0s);
@@ -1114,7 +1210,8 @@ const ScoreModel = (() => {
   }
 
   return { parse, serialize, sections, sectionOf, setSection, swapVoices, tieSafeRange,
-    voiceNotes, editNote, moveNote, voiceLine, writeLine, chordLine, placeChords, hasChords, withoutChords, keyInfo, tidy, melodyToIns, evenMeter, quantize, gridCheck, shiftFrom, resizeNote, insertBefore, removeNotes, removeSpan, clipNotes, pasteNotes, moveNotes, writeBar, pitchName, unitDenominator: (m) => Number((headerField(m, "L").split("/")[1]) || 8) };
+    voiceNotes, editNote, moveNote, voiceLine, writeLine, chordLine, placeChords, hasChords, withoutChords, keyInfo, tidy, melodyToIns, evenMeter, quantize, gridCheck, shiftFrom, resizeNote, insertBefore, removeNotes, removeSpan, clipNotes, pasteNotes, moveNotes, writeBar, pitchName, unitDenominator,
+    nudgeNote, stretchNote, joinNotes, splitNote, addAfter };
 })();
 
 if (typeof module !== "undefined") module.exports = ScoreModel;
