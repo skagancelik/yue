@@ -152,7 +152,9 @@ const Align = (() => {
   const HUM_COST = 6;
 
   // hummed (optional): per vocal note number, whether the recording only hums there (Voicing).
-  function autoAlign(tl, lyrics, { hummed = null } = {}) {
+  // early: the lyrics are still being written (fewer than the melody takes): they fill it from the
+  // start instead of the lines going wherever they fit best.
+  function autoAlign(tl, lyrics, { hummed = null, early = false } = {}) {
     const { lines, sylls } = lyricLines(lyrics || "");
     const map = new Array(sylls.length).fill(null);
     const ps = phrases(tl);
@@ -186,7 +188,10 @@ const Align = (() => {
       if (ps[j].name && name && ps[j].name === name) return -2.5;
       return ps[j].name ? -0.5 : 0.3;
     };
-    const skip = (i, j) => (i === 0 || i === L ? 0.3 : 1) * ps[j].notes.length + (i === 0 || i === L ? 0 : 1);
+    const skip = (i, j) => {
+      const outside = i === L || (i === 0 && !early);
+      return (outside ? (early ? 0.05 : 0.3) : 1) * ps[j].notes.length + (outside ? 0 : 1);
+    };
     // A line after a played part ([Interlude] …) should not start right where the line before it
     // ended: the state remembers whether a phrase was left out since the last line (f = 1).
     const GAP_MISSED = 4;

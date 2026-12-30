@@ -434,88 +434,130 @@
 
   <dialog id="daw" class="daw">
     <div class="daw-bar">
+      <button type="button" id="daw-close" class="icon-btn daw-close" aria-label="Kapat" title="Kapat"><i data-icon="x"></i></button>
       <strong id="daw-title" class="daw-title"></strong>
-      <button type="button" id="daw-play" class="btn primary small daw-play" title="Çal / durdur (boşluk)"><i data-icon="play"></i></button>
+      <button type="button" id="daw-play" class="btn primary small daw-play" title="Çal / durdur (boşluk)" aria-label="Çal / durdur"><i data-icon="play"></i></button>
       <span id="daw-time" class="daw-time small"></span>
-      <button type="button" id="daw-zoom-out" class="btn ghost small" title="Yatay uzaklaş (⌘/Ctrl + tekerlek ya da iki parmakla kıstır da olur)">−</button>
-      <button type="button" id="daw-zoom-in" class="btn ghost small" title="Yatay yakınlaş: zaman ekseni genişler (⌘/Ctrl + tekerlek ya da iki parmakla aç da olur)">+</button>
-      <button type="button" id="daw-after" class="btn ghost small" title="Seçili ilk heceden sonraki bütün heceleri de seç">→ Sonrakileri de seç</button>
-      <button type="button" id="daw-undo" class="btn ghost small" title="Geri al (⌘/Ctrl+Z)"><i data-icon="undo-2"></i> Geri al</button>
-      <button type="button" id="daw-tidy" class="btn ghost small" title="Notaları vuruşa oturt (sekizliklere; sıkışık yerlerde onaltılıklara), tek ölçüye getir; heceler notalarında kalır"><i data-icon="magnet"></i> Notaları hizala</button>
-      <button type="button" id="daw-auto" class="btn ghost small" title="Heceler melodinin cümlelerine göre yeniden yerleşsin"><i data-icon="sparkles"></i> Otomatik yerleştir</button>
-      <span id="daw-selmode" class="seg" role="group" aria-label="Tıklayınca seç">
-        <button type="button" data-mode="word" title="Tıklayınca bütün kelime seçilir (W)">Kelime</button>
-        <button type="button" data-mode="syllable" title="Tıklayınca tek hece seçilir (W)">Hece</button>
-      </span>
       <span class="daw-spacer"></span>
-      <button type="button" id="daw-midi-out" class="btn ghost small" title="Notayı MIDI dosyası olarak indir: Vocal ve Ins izleri, tempo, ölçü, heceler (sözler) ve akorlar"><i data-icon="download"></i> MIDI indir</button>
-      <button type="button" id="daw-midi-in" class="btn ghost small" title="Bir MIDI dosyasının melodisini Vocal'a yükle (adı Vocal/melodi olan iz, yoksa en dolu iz). Vuruşa oturmuş dosya vuruşlarıyla, oturmamış olan zamanıyla gelir. Geri alınabilir."><i data-icon="upload"></i> MIDI'den nota</button>
+      <button type="button" id="daw-undo" class="btn ghost small" title="Geri al (⌘/Ctrl+Z)"><i data-icon="undo-2"></i> <span class="daw-word">Geri al</span></button>
+      <button type="button" id="daw-side-toggle" class="btn ghost small" aria-pressed="true" title="Şarkı sözlerini göster / gizle"><i data-icon="file-text"></i> <span class="daw-word">Söz</span></button>
+      <span class="menu-wrap">
+        <button type="button" id="daw-more-btn" class="btn ghost small menu-btn" aria-label="Diğer araçlar" aria-expanded="false" title="Diğer araçlar">⋯</button>
+        <div id="daw-more" class="menu daw-more hidden">
+          <button type="button" id="daw-tidy" class="menu-item" title="Notaları vuruşa oturt (sekizliklere; sıkışık yerlerde onaltılıklara), tek ölçüye getir; heceler notalarında kalır"><i data-icon="magnet"></i> Notaları vuruşa hizala</button>
+          <button type="button" id="daw-auto" class="menu-item" title="Heceler melodinin cümlelerine göre baştan yerleşsin"><i data-icon="sparkles"></i> Sözleri baştan otomatik yerleştir</button>
+          <div class="menu-divider"></div>
+          <button type="button" id="daw-full" class="menu-item"><i data-icon="guitar"></i> Akorları ve enstrüman izlerini göster</button>
+          <button type="button" id="daw-preview" class="menu-item" title="Bu eser tasarımından modele gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> <span><span class="model-to">YuE2'ye</span> gidecek hali</span></button>
+          <div class="menu-divider"></div>
+          <button type="button" id="daw-midi-out" class="menu-item" title="Notayı MIDI dosyası olarak indir: Vocal ve Ins izleri, tempo, ölçü, heceler (sözler) ve akorlar"><i data-icon="download"></i> MIDI indir</button>
+          <button type="button" id="daw-midi-in" class="menu-item" title="Bir MIDI dosyasının melodisini Vocal'a yükle (adı Vocal/melodi olan iz, yoksa en dolu iz). Geri alınabilir."><i data-icon="upload"></i> MIDI'den nota al</button>
+          <div class="menu-divider"></div>
+          <button type="button" id="daw-help-open" class="menu-item"><i data-icon="clipboard-copy"></i> Klavye ve fare kısayolları</button>
+        </div>
+      </span>
       <input type="file" id="daw-midi-file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
-      <button type="button" id="daw-preview" class="btn ghost small" title="Bu eser tasarımından YuE2'ye gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> <span class="model-to">YuE2'ye</span> gidecek hali</button>
-      <span id="daw-origin" class="muted small"></span>
       <button type="button" id="daw-save" class="btn primary small" disabled><i data-icon="save"></i> Kaydet</button>
-      <button type="button" id="daw-close" class="icon-btn" aria-label="Kapat"><i data-icon="x"></i></button>
-    </div>
-    <div class="daw-tools">
-      <div id="daw-compare" class="daw-compare small hidden"></div>
-      <div id="daw-note-tools" class="daw-context hidden">
-        <span id="daw-note-info" class="small daw-context-info"></span>
-        <button type="button" class="btn ghost small" data-note="prev" title="Önceki nota (←)"><i data-icon="chevron-left"></i></button>
-        <button type="button" class="btn ghost small" data-note="next" title="Sonraki nota (→)"><i data-icon="chevron-right"></i></button>
-        <button type="button" class="btn ghost small" data-note="up" title="Yarım ses tiz (↑)">♯ ↑</button>
-        <button type="button" class="btn ghost small" data-note="down" title="Yarım ses pes (↓)">♭ ↓</button>
-        <button type="button" class="btn ghost small" data-note="octave-up" title="Bir oktav tiz (Shift+↑)">Oktav ↑</button>
-        <button type="button" class="btn ghost small" data-note="octave-down" title="Bir oktav pes (Shift+↓)">Oktav ↓</button>
-        <button type="button" class="btn ghost small" data-note="longer" title="Uzat (A ya da +). Sözlü yerde devamı ileri kayar; sözsüz yerde sorar">Uzat +</button>
-        <button type="button" class="btn ghost small" data-note="shorter" title="Kısalt (S ya da −). Sözlü yerde devamı geri çekilir; sözsüz yerde sorar">Kısalt −</button>
-        <select id="daw-step" class="small-select" aria-label="Adım" title="Uzat/Kısalt/Ötele/Ekle adımı"></select>
-        <span class="daw-tool-group" title="Bu nota ve şarkının devamındaki notalar (vokalde sözleriyle) birlikte kayar">
-          <button type="button" class="btn ghost small" data-note="shift-back" title="Bu notayı ve devamını bir adım geri ötele (D ya da Alt+←)"><i data-icon="arrow-left-to-line"></i> Ötele</button>
-          <button type="button" class="btn ghost small" data-note="shift-on" title="Bu notayı ve devamını bir adım ileri ötele (F ya da Alt+→); istediğin kadar bas">Ötele <i data-icon="arrow-right-to-line"></i></button>
-        </span>
-        <button type="button" class="btn ghost small" data-note="insert" title="Önüne bir adım uzunluğunda yeni nota ekle; bu nota ve devamı ötelenir (I)">＋ Önüne nota</button>
-        <button type="button" class="btn ghost small" data-note="rest" title="Notayı susa çevir (Delete)">Sus yap</button>
-        <button type="button" class="btn ghost small" data-note="note" title="Susu notaya çevir (N)">Notaya çevir</button>
-        <button type="button" class="btn ghost small" data-note="split" title="İki eşit notaya böl">Böl</button>
-        <button type="button" class="btn ghost small" data-note="merge" title="Sonraki nota ya da susla birleştir">Sonrakiyle birleştir</button>
-      </div>
-      <div id="daw-bar-tools" class="daw-context hidden">
-        <span id="daw-bar-info" class="small daw-context-info"></span>
-        <select id="daw-label-name" class="small-select" aria-label="Bölüm adı">
-          <option value="intro">intro (giriş)</option>
-          <option value="verse">verse (kıta)</option>
-          <option value="pre-chorus">pre-chorus (nakarat öncesi)</option>
-          <option value="chorus">chorus (nakarat)</option>
-          <option value="post-chorus">post-chorus (nakarat sonrası)</option>
-          <option value="bridge">bridge (köprü)</option>
-          <option value="interlude">interlude (ara müzik)</option>
-          <option value="solo">solo</option>
-          <option value="outro">outro (bitiş)</option>
-        </select>
-        <button type="button" id="daw-set-section" class="btn ghost small">Bölüm yap</button>
-        <button type="button" id="daw-swap" class="btn ghost small" title="Seçili ölçülerde söylenen notalar enstrümana, enstrümanınkiler vokale geçer"><i data-icon="arrow-left-right"></i> Vokal ⇄ Enstrüman</button>
-      </div>
     </div>
     <div class="daw-body">
       <div class="daw-main">
-        <div id="daw-scroll" tabindex="-1" class="daw-scroll"></div>
-        <div id="daw-tray" class="daw-tray hidden"></div>
-      </div>
-      <aside id="daw-side" class="daw-side">
-        <div class="daw-side-head">
-          <strong>Söz</strong>
-          <button type="button" id="daw-lyrics-edit" class="btn ghost small" title="Sözün metnini düzenle"><i data-icon="pencil"></i> Sözü yaz</button>
-          <button type="button" id="daw-side-toggle" class="icon-btn" title="Söz panelini gizle / göster"><i data-icon="panel-right-close"></i></button>
+        <div class="daw-stage">
+          <div id="daw-scroll" tabindex="-1" class="daw-scroll"></div>
+          <div class="daw-zoom">
+            <button type="button" id="daw-zoom-out" class="btn small" title="Uzaklaş (⌘/Ctrl + tekerlek, iki parmak)" aria-label="Uzaklaş">−</button>
+            <button type="button" id="daw-zoom-in" class="btn small" title="Yakınlaş (⌘/Ctrl + tekerlek, iki parmak)" aria-label="Yakınlaş">+</button>
+          </div>
+          <div id="daw-tray" class="daw-tray hidden"></div>
         </div>
-        <p class="muted small daw-side-hint">Kelimeye tıkla, satırı ⋮⋮ ile tut; zaman çizgisine sürükleyip başlayacağı notaya bırak.</p>
+        <div id="daw-pad" class="pad">
+          <div class="pad-head">
+            <span id="pad-tabs" class="seg pad-tabs" role="group" aria-label="Neyi düzeltiyorsun">
+              <button type="button" data-pad="note">Nota</button>
+              <button type="button" data-pad="word">Söz</button>
+            </span>
+            <span id="daw-info" class="pad-info"></span>
+            <button type="button" id="daw-compare" class="daw-compare hidden"></button>
+          </div>
+          <div id="daw-msg" class="daw-msg small" role="status"></div>
+          <div class="pad-body">
+            <div class="pad-cross">
+              <button type="button" class="pad-key" data-key="up"><b>↑</b><span></span></button>
+              <button type="button" class="pad-key" data-key="left" aria-label="Önceki"><b>←</b></button>
+              <button type="button" class="pad-key pad-play" data-key="play" aria-label="Buradan çal"><i data-icon="play"></i></button>
+              <button type="button" class="pad-key" data-key="right" aria-label="Sonraki"><b>→</b></button>
+              <button type="button" class="pad-key" data-key="down"><b>↓</b><span></span></button>
+            </div>
+            <div class="pad-keys" data-for="note">
+              <button type="button" class="pad-key" data-key="early" title="Bir adım erken başlasın (Alt+←)"><b>⇤</b><span>Erken</span></button>
+              <button type="button" class="pad-key" data-key="late" title="Bir adım geç başlasın (Alt+→)"><b>⇥</b><span>Geç</span></button>
+              <button type="button" class="pad-key" data-key="shorter" title="Bir adım kısalt (S)"><b>−</b><span>Kısalt</span></button>
+              <button type="button" class="pad-key" data-key="longer" title="Bir adım uzat (A)"><b>+</b><span>Uzat</span></button>
+              <button type="button" class="pad-key" data-key="join" title="Seçili notaları tek nota yap; tek nota seçiliyse sonrakiyle birleştir (J)"><b>⊔</b><span>Birleştir</span></button>
+              <button type="button" class="pad-key" data-key="split" title="Ortadan ikiye böl (B)"><b>÷</b><span>Böl</span></button>
+              <button type="button" class="pad-key" data-key="add" title="Arkasına yeni nota ekle (N)"><b>＋</b><span>Ekle</span></button>
+              <button type="button" class="pad-key danger" data-key="delete" title="Notayı sil; hecesi yandaki notaya geçer (Delete)"><i data-icon="trash-2"></i><span>Sil</span></button>
+              <div class="pad-chips">
+                <button type="button" id="pad-multi" class="chip" aria-pressed="false" title="Açıkken dokunduğun her nota seçime eklenir; → ile de genişler">Çoklu seç</button>
+                <button type="button" id="pad-ripple" class="chip" aria-pressed="false" title="Açıkken Erken/Geç ve Kısalt/Uzat şarkının devamını da (sözleriyle) kaydırır; kapalıyken yalnız bu nota değişir">Devamıyla</button>
+                <select id="daw-step" class="small-select" aria-label="Adım" title="Erken/Geç, Kısalt/Uzat ve Ekle adımı"></select>
+                <button type="button" class="chip" data-key="octave-up" title="Bir oktav tiz (Shift+↑)">Oktav ↑</button>
+                <button type="button" class="chip" data-key="octave-down" title="Bir oktav pes (Shift+↓)">Oktav ↓</button>
+              </div>
+            </div>
+            <div class="pad-keys" data-for="word">
+              <span id="daw-selmode" class="seg pad-units" role="group" aria-label="Birlikte ne kaysın">
+                <button type="button" data-mode="syllable" title="Yalnız bu hece">Hece</button>
+                <button type="button" data-mode="word" title="Kelimenin bütün heceleri birlikte">Kelime</button>
+                <button type="button" data-mode="line" title="Bütün satır birlikte">Satır</button>
+                <button type="button" data-mode="rest" title="Bu kelimeden şarkının sonuna kadar hepsi birlikte">Devamı</button>
+              </span>
+              <button type="button" class="pad-key" data-key="back" title="Bir nota sola kaydır (Alt+←)"><b>⇤</b><span>Sola</span></button>
+              <button type="button" class="pad-key" data-key="on" title="Bir nota sağa kaydır (Alt+→)"><b>⇥</b><span>Sağa</span></button>
+              <button type="button" class="pad-key" data-key="hold-less" title="Bir nota az sürsün (S)"><b>−</b><span>Kısalt</span></button>
+              <button type="button" class="pad-key" data-key="hold-more" title="Bir nota daha sürsün; sonraki heceler gerekirse kayar (A)"><b>+</b><span>Uzat</span></button>
+              <button type="button" class="pad-key wide" data-key="walk" title="Notaları tek tek gez, her birinde sıradaki heceyi koy (T)"><i data-icon="music"></i><span>Sırayla diz</span></button>
+              <button type="button" class="pad-key" data-key="lay" title="Bu hece yerinde kalsın, şarkının devamındaki sözler buradan başlayarak yeniden otomatik yerleşsin"><i data-icon="sparkles"></i><span>Oto diz</span></button>
+              <button type="button" class="pad-key" data-key="spell" title="Harflerini düzelt (Enter)"><i data-icon="pencil"></i><span>Harfler</span></button>
+            </div>
+            <div class="pad-keys" data-for="walk">
+              <button type="button" class="pad-key wide primary" data-key="walk-put" title="Enter"><b id="pad-next"></b><span>Bu notaya koy</span></button>
+              <button type="button" class="pad-key" data-key="walk-hold" title="Önceki hece bu notada da sürsün (U)"><b id="pad-prev">—</b><span>Sürsün</span></button>
+              <button type="button" class="pad-key" data-key="walk-skip" title="Bu notada söz yok, enstrüman çalsın (X)"><b>∅</b><span>Sözsüz</span></button>
+              <button type="button" class="pad-key wide" data-key="undo"><i data-icon="undo-2"></i><span>Bir geri</span></button>
+              <button type="button" class="pad-key wide" data-key="walk-end"><i data-icon="check"></i><span>Bitti</span></button>
+            </div>
+            <div class="pad-keys pad-bars" data-for="bars">
+              <select id="daw-label-name" class="small-select" aria-label="Bölüm adı">
+                <option value="intro">intro (giriş)</option>
+                <option value="verse">verse (kıta)</option>
+                <option value="pre-chorus">pre-chorus (nakarat öncesi)</option>
+                <option value="chorus">chorus (nakarat)</option>
+                <option value="post-chorus">post-chorus (nakarat sonrası)</option>
+                <option value="bridge">bridge (köprü)</option>
+                <option value="interlude">interlude (ara müzik)</option>
+                <option value="solo">solo</option>
+                <option value="outro">outro (bitiş)</option>
+              </select>
+              <button type="button" id="daw-set-section" class="btn small">Bölüm yap</button>
+              <button type="button" id="daw-swap" class="btn ghost small" title="Seçili ölçülerde söylenen notalar enstrümana, enstrümanınkiler vokale geçer"><i data-icon="arrow-left-right"></i> Vokal ⇄ Enstrüman</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside id="daw-side" class="daw-side editing">
+        <div class="daw-side-head">
+          <span id="daw-side-tabs" class="seg" role="group" aria-label="Söz görünümü">
+            <button type="button" data-tab="write" class="on">Yaz</button>
+            <button type="button" data-tab="words" title="Kelimeleri ve satırları tutup zaman çizgisine sürükle">Kelimeler</button>
+          </span>
+          <span class="daw-spacer"></span>
+          <button type="button" id="daw-side-close" class="icon-btn" title="Söz panelini kapat" aria-label="Söz panelini kapat"><i data-icon="x"></i></button>
+        </div>
+        <p class="muted small daw-side-hint">Kelimeye dokun ya da tutup zaman çizgisine sürükle; ⋮⋮ bütün satırı alır.</p>
         <div id="daw-words" class="daw-words"></div>
         <div class="daw-lyrics-editor">
-          <textarea id="daw-lyrics-text" rows="16" maxlength="16000" placeholder="[Verse]&#10;İlk dize&#10;&#10;[Chorus]&#10;Nakarat…"></textarea>
-          <div class="row-actions">
-            <button type="button" id="daw-lyrics-apply" class="btn primary small">Uygula</button>
-            <button type="button" id="daw-lyrics-cancel" class="btn ghost small">Vazgeç</button>
-          </div>
-          <p class="muted small">Hece sayısı aynı kalırsa heceler yerinde kalır; değişirse melodiye yeniden yerleşir.</p>
+          <textarea id="daw-lyrics-text" maxlength="16000" spellcheck="false" aria-label="Şarkı sözleri" placeholder="[Verse]&#10;İlk dize&#10;&#10;[Chorus]&#10;Nakarat…"></textarea>
+          <p class="muted small">Yazdığın anda notaların altına yerleşir; değişmeyen heceler yerinde kalır.</p>
         </div>
       </aside>
     </div>
@@ -537,8 +579,29 @@
       </div>
       <div class="dt-phrase small"><span class="muted">YuE2'ye:</span> <span id="dt-phrase"></span></div>
     </div>
-    <div class="daw-foot"><span id="daw-info" class="small"></span> <span id="daw-msg" class="small daw-msg"></span></div>
     <div id="daw-hidden" class="hidden" aria-hidden="true"></div>
+  </dialog>
+
+  <dialog id="daw-help" class="modal">
+    <div class="modal-head"><h3>Klavye ve fare kısayolları</h3><button type="button" id="daw-help-close" class="icon-btn" aria-label="Kapat"><i data-icon="x"></i></button></div>
+    <dl class="daw-help-list">
+      <dt>← →</dt><dd>önceki / sonraki nota, hece ya da kelime</dd>
+      <dt>↑ ↓</dt><dd>notada yarım ses (Shift: oktav), sözde önceki / sonraki satır</dd>
+      <dt>Alt + ← →</dt><dd>notayı erken / geç başlat, seçili heceleri kaydır</dd>
+      <dt>D / F</dt><dd>notayı ve şarkının devamını geri / ileri ötele</dd>
+      <dt>A / S</dt><dd>uzat / kısalt (sözde: heceyi uzun / kısa tut)</dd>
+      <dt>J · B · N · I</dt><dd>birleştir · böl · arkasına nota ekle · önüne nota ekle</dd>
+      <dt>Delete</dt><dd>sil</dd>
+      <dt>W</dt><dd>hece, kelime, satır, devamı arasında geç</dd>
+      <dt>T</dt><dd>sırayla diz (Enter: koy, U: sürsün, X: sözsüz)</dd>
+      <dt>Enter</dt><dd>seçili kelimenin harflerini düzelt</dd>
+      <dt>Boşluk · ⌘Z</dt><dd>çal / durdur · geri al</dd>
+      <dt>⌘C ⌘X ⌘V</dt><dd>seçili notaları kopyala, kes, sarı çizgiye yapıştır</dd>
+      <dt>Sürükle</dt><dd>notayı taşı (Shift: devamıyla), uçlarından uzat; boş yerden sürükle: alan seç</dd>
+      <dt>Çift tık</dt><dd>melodide boş yere: yeni nota; hecede: harfleri düzelt</dd>
+      <dt>⌘ + tık · Shift + tık</dt><dd>seçime ekle · arayı seç</dd>
+      <dt>Sağ tık</dt><dd>kes, yapıştır, boşluğu sil, bölüm ata</dd>
+    </dl>
   </dialog>
 
   <dialog id="yue-preview" class="modal yue-preview">
@@ -590,9 +653,11 @@
   <script src="lyrics-layout.js"></script>
   <script src="timeline.js"></script>
   <script src="align.js"></script>
+  <script src="placing.js"></script>
   <script src="arrange.js"></script>
   <script src="app.js"></script>
   <script src="recorder.js"></script>
   <script src="daw.js"></script>
+  <script src="pad.js"></script>
 </body>
 </html>

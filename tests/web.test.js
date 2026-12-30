@@ -5,6 +5,7 @@ global.ScoreModel = require("../web/score-model.js");
 global.LyricsLayout = require("../web/lyrics-layout.js");
 global.Timeline = require("../web/timeline.js");
 global.Align = require("../web/align.js");
+global.Placing = require("../web/placing.js");
 global.Voicing = require("../web/voicing.js");
 global.Arrange = require("../web/arrange.js");
 const Midi = require("../web/midi.js");
@@ -869,6 +870,134 @@ test("a take gets a file type the studio takes, a readable length and a name", (
   assert.strictEqual(Recorder.defaultName(at), "Beste 26 Aralık 09:05");
   assert.strictEqual(Recorder.defaultName(at, "Gitmek Zor"), "Gitmek Zor · 26 Aralık 09:05");
   assert.ok(Recorder.defaultName(at, "x".repeat(300)).length <= 200);
+});
+
+// ---- quick corrections (pad.js): ScoreModel's note keys and Placing
+
+const line = (model) => ScoreModel.voiceLine(model, "vocal").notes.map((n) => [n.u0, n.dur, n.midi]);
+const verseModel = () => ScoreModel.parse(ABC);   // vocal notes 0–4 in the intro, the verse from unit 64
+
+test("nudgeNote moves one note, its neighbours keep touching and nothing else moves", () => {
+  const model = verseModel(), before = line(model);
+  // Note 6 (72–80) between two notes that touch it: only its start moves.
+  const late = line(ScoreModel.nudgeNote(model, "vocal", 72, 4).model);
+  assert.deepStrictEqual(late.slice(5, 8), [[64, 12, 72], [76, 4, 72], [80, 8, 74]]);
+  assert.deepStrictEqual(late.slice(8), before.slice(8));
+  const early = line(ScoreModel.nudgeNote(model, "vocal", 72, -4).model);
+  assert.deepStrictEqual(early.slice(5, 8), [[64, 4, 72], [68, 12, 72], [80, 8, 74]]);
+  // Too short to give up its start: it moves whole and the next one starts later.
+  const cut = ScoreModel.splitNote(model, "vocal", 64).model;   // 64–68, 68–72
+  assert.deepStrictEqual(line(ScoreModel.nudgeNote(cut, "vocal", 68, 4).model).slice(5, 9), [[64, 8, 72], [72, 4, 72], [76, 4, 72], [80, 8, 74]]);
+  assert.throws(() => ScoreModel.nudgeNote(model, "vocal", 72, -8), /Önceki notaya/);
+  assert.throws(() => ScoreModel.nudgeNote(model, "vocal", 0, -4), /başına/);
+});
+
+test("stretchNote trims the next note or leaves a rest", () => {
+  const model = verseModel();
+  const longer = ScoreModel.stretchNote(model, "vocal", 72, 4);
+  assert.strictEqual(longer.trimmed, true);
+  assert.deepStrictEqual(line(longer.model).slice(6, 8), [[72, 12, 72], [84, 4, 74]]);
+  const shorter = ScoreModel.stretchNote(model, "vocal", 72, -4);
+  assert.deepStrictEqual(line(shorter.model).slice(6, 8), [[72, 4, 72], [80, 8, 74]]);
+  assert.throws(() => ScoreModel.stretchNote(model, "vocal", 72, 8), /birleştir/);
+});
+
+test("joinNotes, splitNote and addAfter keep the rest of the melody", () => {
+  const model = verseModel(), before = line(model);
+  const joined = ScoreModel.joinNotes(model, "vocal", [64, 72]);
+  assert.strictEqual(joined.gone, 1);
+  assert.deepStrictEqual(line(joined.model)[5], [64, 16, 72]);
+  assert.deepStrictEqual(line(joined.model).slice(6), before.slice(7));
+  // Over a bar line it is held (tied) and still one note; one picked note takes the next.
+  const over = ScoreModel.joinNotes(model, "vocal", [88]);
+  assert.deepStrictEqual(line(over.model)[8], [88, 16, 76]);
+  assert.deepStrictEqual(line(ScoreModel.parse(ScoreModel.serialize(over.model).text)), line(over.model));
+  assert.deepStrictEqual(line(ScoreModel.splitNote(joined.model, "vocal", 64).model), before);
+  assert.strictEqual(ScoreModel.addAfter(model, "vocal", 64, 4), null);
+  const added = line(ScoreModel.addAfter(model, "vocal", 112, 4).model);
+  assert.deepStrictEqual(added.slice(11, 13), [[112, 8, 74], [120, 4, 74]]);
+});
+
+test("a dropped note hands its syllable to the next free note of the phrase, else shares", () => {
+  const none = (n) => new Array(n).fill(null);
+  // Notes 0–4, syllables on 0 1 2, note 3 free: joining 0 and 1 pushes on into the free note.
+  let out = Placing.dropNotes({ map: [0, 1, 2], melisma: none(3) }, 0, 1, 4, [0, 3]);
+  assert.deepStrictEqual([out.map, out.moved, out.shared], [[0, 1, 2], 1, 0]);
+  // No free note in the phrase (0–1 after the join): it shares the joined note; the next phrase stays.
+  out = Placing.dropNotes({ map: [0, 1, 2, 3], melisma: none(4) }, 0, 1, 3, [0, 1]);
+  assert.deepStrictEqual([out.map, out.shared], [[0, 0, 1, 2], 1]);
+  // A deleted extra note at the phrase's end: its syllable stays with the one before it.
+  out = Placing.dropNotes({ map: [0, 1, 2], melisma: none(3) }, 1, 1, 2, [0, 0], false);
+  assert.deepStrictEqual(out.map, [0, 0, 1]);
+  // The whole phrase went; a hold over a note that went gets shorter.
+  out = Placing.dropNotes({ map: [0, 1], melisma: none(2) }, 0, 1, 1, null, false);
+  assert.deepStrictEqual([out.map, out.loose], [[null, 0], 1]);
+  assert.deepStrictEqual(Placing.dropNotes({ map: [0, 3], melisma: [2, null] }, 1, 1, 3, [0, 2], false).melisma, [1, null]);
+});
+
+test("a split note shares its two syllables out; a hold grows with a note inside it", () => {
+  assert.deepStrictEqual(Placing.addNote({ map: [0, 0, 1], melisma: [null, null, null] }, 0, true).map, [0, 1, 2]);
+  const out = Placing.addNote({ map: [0, 2], melisma: [1, null] }, 1, true);
+  assert.deepStrictEqual(out, { map: [0, 3], melisma: [2, null] });
+});
+
+const oneZone = () => [0, 5];
+
+test("a moved word pushes only inside its own phrase, sharing the last note there", () => {
+  const zoneOf = (n) => (n < 4 ? [0, 3] : [4, 7]);
+  const map = [0, 1, 2, 3, 4, 5];
+  const out = Placing.move(map, [1, 2], 2, 8, zoneOf, true);
+  assert.deepStrictEqual([out.map, out.pushed, out.shared], [[0, 2, 3, 3, 4, 5], 0, 1]);
+  assert.deepStrictEqual(Placing.move([0, 1, 2, 4], [1], 2, 8, zoneOf).map, [0, 2, 3, 4]);
+  assert.deepStrictEqual(Placing.move([4, 5, 6], [2], 4, 8, zoneOf).map, [4, 4, 4]);
+  assert.strictEqual(typeof Placing.move(map, [0], -1, 8, zoneOf), "string");
+});
+
+test("holding a syllable longer pushes the ones after it only as far as needed", () => {
+  const layout = { map: [0, 1, 2, 5], melisma: [null, null, null, null] };
+  const out = Placing.hold(layout, 1, 1, 0, 6, oneZone);
+  assert.deepStrictEqual([out.map, out.melisma], [[0, 1, 3, 5], [null, 1, null, null]]);
+  assert.deepStrictEqual(Placing.hold(out, 1, -1, 1, 6, oneZone).map, layout.map);   // and back
+  assert.strictEqual(typeof Placing.hold(layout, 1, -1, 0, 6, oneZone), "string");
+  assert.strictEqual(typeof Placing.hold(layout, 3, 1, 0, 6, oneZone), "string");
+});
+
+test("laying again from a syllable keeps what is before it and starts on its note", () => {
+  const tl = Timeline.build(ABC), map = Align.autoAlign(tl, LYRICS), none = map.map(() => null);
+  const count = tl.vocal.length;
+  // The second line put two notes later.
+  const second = Align.lyricLines(LYRICS).lines[1].gs[0], n = map[second] + 1;
+  const out = Placing.layFrom(tl, LYRICS, { map, melisma: none }, second, n).map;
+  assert.deepStrictEqual(out.slice(0, second), map.slice(0, second));
+  assert.strictEqual(out[second], n);
+  const placed = out.filter((m) => m != null);
+  assert.ok(placed.every((m, i) => m < count && (!i || m >= placed[i - 1])));
+  // The chorus still finds its section.
+  const chorus = Align.lyricLines(LYRICS).lines[2].gs[0];
+  assert.strictEqual(out[chorus], map[chorus]);
+});
+
+test("lyrics still being written fill the melody from its start", () => {
+  const tl = Timeline.build(ABC);
+  assert.strictEqual(Align.autoAlign(tl, "Bambaşka bir", { early: true })[0], 0);
+});
+
+test("walking note by note: put, hold, skip", () => {
+  const none = [null, null, null], count = 6;
+  let at = { map: [0, 1, 2], melisma: none, g: 0, n: 1 };
+  at = Placing.walk.put(at, at.g, at.n, count, oneZone);
+  assert.deepStrictEqual([at.map, at.g, at.n], [[1, 2, 3], 1, 2]);
+  at = Placing.walk.hold(at, at.g, at.n, count, oneZone);
+  assert.deepStrictEqual([at.map, at.melisma, at.g, at.n], [[1, 3, 4], [1, null, null], 1, 3]);
+  at = Placing.walk.skip(at, at.g, at.n, count, oneZone);
+  assert.deepStrictEqual([at.map, at.melisma, at.n], [[1, 4, 5], [1, null, null], 4]);
+  assert.strictEqual(Placing.walk.hold({ map: [0, 1, 2], melisma: none }, 0, 0, count, oneZone), null);
+});
+
+test("syllables typed in between find a note when only their neighbours move", () => {
+  const out = Placing.settle({ map: [0, null, 1, 2], melisma: [null, null, null, null] }, 5);
+  assert.deepStrictEqual(out.map, [0, 1, 2, 3]);
+  assert.deepStrictEqual(Placing.settle({ map: [0, null, 1], melisma: [null, null, null] }, 2).map, [0, null, 1]);
 });
 
 test("the home screen app opens offline with every file the page loads", () => {
