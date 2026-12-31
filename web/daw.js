@@ -603,8 +603,10 @@ async function dawSynth() {
   score.audio = score.audio || new (window.AudioContext || window.webkitAudioContext)();
   await score.audio.resume();
   const synth = new ABCJS.synth.CreateSynth();
-  await synth.init({ visualObj: ABCJS.renderAbc("daw-hidden", daw.abc)[0], audioContext: score.audio });
+  const { on } = chordSound;
+  await synth.init({ visualObj: ABCJS.renderAbc("daw-hidden", daw.abc)[0], audioContext: score.audio, options: chordSound.options() });
   await synth.prime();
+  if (on !== chordSound.on) return dawSynth();   // switched while the sounds were loading
   daw.synth = synth;
   return synth;
 }
@@ -2120,7 +2122,19 @@ $("daw-more-btn").addEventListener("click", (event) => {
   closeMenus();
   $("daw-more").classList.toggle("hidden", !was);
   $("daw-more-btn").setAttribute("aria-expanded", String(was));
+  $("daw-chords").classList.toggle("hidden", !daw.tl.chords.length);
+  $("daw-chords").setAttribute("aria-checked", String(chordSound.on));
+  Icons.set($("daw-chords"), chordSound.on ? "volume-2" : "volume-x", chordSound.on ? "Akor sesini kapat (yalnız melodi)" : "Akor sesini aç");
   Icons.set($("daw-full"), daw.full ? "check" : "guitar", daw.full ? "Akorlar ve enstrüman izleri görünüyor" : "Akorları ve enstrüman izlerini göster");
+});
+// The chords' sound on or off; a song that is playing goes on from where it is.
+$("daw-chords").addEventListener("click", () => {
+  chordSound.set(!chordSound.on);
+  const playing = daw.playing;
+  dawPause();
+  daw.synth = null;
+  if (playing) dawPlay();
+  dawMsg(chordSound.on ? "Dinlerken akorlar da çalıyor." : "Akor sesi kapalı: yalnız melodi çalıyor.");
 });
 $("daw-full").addEventListener("click", () => {
   daw.full = !daw.full;

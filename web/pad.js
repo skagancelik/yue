@@ -208,7 +208,10 @@ const NOTE_KEYS = {
   longer: (item) => changeLength(item, stepUnits()), shorter: (item) => changeLength(item, -stepUnits()),
   join: joinPicked,
   split(item) {
-    padScore(ScoreModel.splitNote(daw.model, item.voice, item.u0), item.voice, item.voice === "vocal" ? Placing.addNote(padLayout(), item.number, true) : null, "Nota ikiye bölündü.");
+    padScore(ScoreModel.splitNote(daw.model, item.voice, item.u0), item.voice, item.voice === "vocal" ? Placing.addNote(padLayout(), item.number, true) : null, 
+      // One syllable over two notes of one pitch is one note for the model (Arrange.compile joins them).
+      item.voice === "vocal" && daw.sung.has(item.number) && sylsOn(item.number).length < 2
+        ? "Nota ikiye bölündü. Ayrı ayrı vurulsun istersen ikincisine de hece koy; tek heceyle modele bir nota gider." : "Nota ikiye bölündü.");
   },
   add(item) {
     if (item.midi == null) {   // a rest: a note in it
@@ -217,7 +220,7 @@ const NOTE_KEYS = {
       playPitch(padItem().midi);
       return;
     }
-    const result = ScoreModel.addAfter(daw.model, item.voice, item.u0, stepUnits());
+    const result = ScoreModel.addAfter(daw.model, item.voice, item.u0, Math.min(stepUnits(), item.u1 - item.u0));   // after a fast note, another fast one
     if (!result) { NOTE_KEYS.split(item); dawMsg("Arkasında boş yer yoktu, nota ikiye bölündü; → ile yenisine geç."); return; }
     padScore(result, item.voice, item.voice === "vocal" ? Placing.addNote(padLayout(), item.number) : null, "Yeni nota eklendi; ↑ ↓ ile perdesini ayarla.", { hear: true });
   },
@@ -234,15 +237,17 @@ function moveInTime(item, by) {
   else if (daw.ripple) shiftDawFrom(item, by);
   else padScore(ScoreModel.nudgeNote(daw.model, item.voice, item.u0, by), item.voice);
 }
-function changeLength(item, by) {
+function changeLength(item, step) {
+  const by = ScoreModel.lengthStep(daw.model, item.u1 - item.u0, step);
+  if (!by) throw new Error("Onaltılık en kısa nota. İki hızlı vuruş için sekizlik bir notayı «Böl».");
   if (daw.ripple) {
     const end = item.u1 + by;
-    if (end - item.u0 < 1) throw new Error("Daha fazla kısaltılamaz");
     padScore(ScoreModel.resizeNote(daw.model, item.voice, item.u0, item.u0, end, "ripple"), item.voice, null, "Devamı da kaydı.");
     return;
   }
   const result = ScoreModel.stretchNote(daw.model, item.voice, item.u0, by);
-  padScore(result, item.voice, null, result.trimmed ? "Sonraki nota o kadar geç başlıyor; hepsi kaysın istersen «Devamıyla»yı aç." : "");
+  padScore(result, item.voice, null, result.trimmed ? "Sonraki nota o kadar geç başlıyor; hepsi kaysın istersen «Devamıyla»yı aç."
+    : by < 0 && by > step ? "Nota yarıya indi; hemen arkasına hızlı bir vuruş daha için «Ekle»." : "");
 }
 
 // ---- changing words

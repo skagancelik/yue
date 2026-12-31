@@ -420,6 +420,7 @@
       <p id="score-status" class="muted small"></p>
       <div class="score-tools">
         <label class="check score-lyrics-check"><input id="score-lyrics" type="checkbox" checked> Sözleri notaların altında göster <span class="muted small">(tahmini yerleşim)</span></label>
+        <label id="score-chords-check" class="check score-lyrics-check hidden"><input id="score-chords" type="checkbox" checked> Dinlerken akorları da çal</label>
       </div>
       <div id="score-paper" class="score-paper"></div>
     </div>
@@ -447,6 +448,7 @@
           <button type="button" id="daw-tidy" class="menu-item" title="Notaları vuruşa oturt (sekizliklere; sıkışık yerlerde onaltılıklara), tek ölçüye getir; heceler notalarında kalır"><i data-icon="magnet"></i> Notaları vuruşa hizala</button>
           <button type="button" id="daw-auto" class="menu-item" title="Heceler melodinin cümlelerine göre baştan yerleşsin"><i data-icon="sparkles"></i> Sözleri baştan otomatik yerleştir</button>
           <div class="menu-divider"></div>
+          <button type="button" id="daw-chords" class="menu-item" role="menuitemcheckbox" title="Yalnız buradaki dinlemeyi değiştirir; eserin akorları yerinde kalır"></button>
           <button type="button" id="daw-full" class="menu-item"><i data-icon="guitar"></i> Akorları ve enstrüman izlerini göster</button>
           <button type="button" id="daw-preview" class="menu-item" title="Bu eser tasarımından modele gidecek stil, söz ve notayı gör"><i data-icon="eye"></i> <span><span class="model-to">YuE2'ye</span> gidecek hali</span></button>
           <div class="menu-divider"></div>
