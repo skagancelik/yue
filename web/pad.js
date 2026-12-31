@@ -233,8 +233,12 @@ function shiftPitch(item, semitones) {
   padScore(result, item.voice, null, "", { hear: true });
 }
 function moveInTime(item, by) {
-  if (daw.marked.size) moveMarked(by, 0);
-  else if (daw.ripple) shiftDawFrom(item, by);
+  if (daw.marked.size) { moveMarked(by, 0); return; }
+  // A gap smaller than the step closes first.
+  const notes = daw.tl[item.voice], beside = notes[notes.indexOf(item) + Math.sign(by)];
+  const gap = by < 0 ? item.u0 - (beside ? beside.u1 : 0) : beside && !daw.ripple ? beside.u0 - item.u1 : 0;
+  if (gap > 0 && gap < Math.abs(by)) by = Math.sign(by) * gap;
+  if (daw.ripple) shiftDawFrom(item, by);
   else padScore(ScoreModel.nudgeNote(daw.model, item.voice, item.u0, by), item.voice);
 }
 function changeLength(item, step) {
