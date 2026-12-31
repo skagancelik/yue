@@ -810,6 +810,15 @@ const ScoreModel = (() => {
     return written(model, voice, notes, to);
   }
 
+  // How much a note `dur` long really changes when it is asked to by `by`: a note no longer than the
+  // step is halved instead, down to a sixteenth, and grows back to the step first. 0 = no shorter.
+  function lengthStep(model, dur, by) {
+    const least = sixteenthOf(model);
+    if (by > 0) return dur < by ? by - dur : by;
+    if (dur + by >= least) return by;
+    return Math.min(0, Math.max(least, Math.floor(dur / 2 / least) * least) - dur);
+  }
+
   // The note at u0 ends `by` units later or earlier. Longer over the next note, that one starts later
   // (trimmed: true); shorter leaves a rest.
   function stretchNote(model, voice, u0, by) {
@@ -1211,7 +1220,7 @@ const ScoreModel = (() => {
 
   return { parse, serialize, sections, sectionOf, setSection, swapVoices, tieSafeRange,
     voiceNotes, editNote, moveNote, voiceLine, writeLine, chordLine, placeChords, hasChords, withoutChords, keyInfo, tidy, melodyToIns, evenMeter, quantize, gridCheck, shiftFrom, resizeNote, insertBefore, removeNotes, removeSpan, clipNotes, pasteNotes, moveNotes, writeBar, pitchName, unitDenominator,
-    nudgeNote, stretchNote, joinNotes, splitNote, addAfter };
+    nudgeNote, lengthStep, stretchNote, joinNotes, splitNote, addAfter };
 })();
 
 if (typeof module !== "undefined") module.exports = ScoreModel;

@@ -1922,6 +1922,14 @@ function loadAbcjs() {
 
 const score = { job: null, abc: "", tune: null, synth: null, timer: null, audio: null, words: null, layout: null };
 
+// Whether the chords sound along when a score is played here (both players); what goes to the model
+// is not touched.
+const chordSound = {
+  on: localStorage.getItem("yue.chordSound") !== "0",
+  set(on) { this.on = on; localStorage.setItem("yue.chordSound", on ? "1" : "0"); },
+  options() { return { chordsOff: !this.on }; },   // for abcjs
+};
+
 // ---- lyrics under the notes
 // An estimate for looking and checking only (YuE2 lays the syllables out itself, see
 // lyrics-layout.js). The timeline editor (daw.js) moves syllables and corrects their letters;
@@ -1980,9 +1988,17 @@ function drawScore() {
   $("score-lyrics").disabled = !total;
 }
 $("score-lyrics").addEventListener("change", () => { if (score.words) drawScore(); });
+$("score-chords").addEventListener("change", (event) => {
+  chordSound.set(event.target.checked);
+  if (score.synth) { stopScore(); $("score-play").click(); }   // from the start, as chosen
+});
 
 function setScoreButtons(ready) {
   for (const id of ["score-play", "score-print", "score-midi"]) $(id).disabled = !ready;
+  let chords = false;
+  try { chords = ready && Timeline.build(score.abc).chords.length > 0; } catch (error) { /* no timeline: no chords to switch */ }
+  $("score-chords-check").classList.toggle("hidden", !chords);
+  $("score-chords").checked = chordSound.on;
   $("score-daw").classList.toggle("hidden", !ready);
 }
 
@@ -2035,7 +2051,7 @@ $("score-play").addEventListener("click", async () => {
     score.audio = score.audio || new (window.AudioContext || window.webkitAudioContext)();
     await score.audio.resume();
     const synth = new ABCJS.synth.CreateSynth();
-    await synth.init({ visualObj: score.tune, audioContext: score.audio });
+    await synth.init({ visualObj: score.tune, audioContext: score.audio, options: chordSound.options() });
     await synth.prime();
     let lit = [];
     const timer = new ABCJS.TimingCallbacks(score.tune, {

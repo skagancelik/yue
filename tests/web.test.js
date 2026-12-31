@@ -902,6 +902,44 @@ test("stretchNote trims the next note or leaves a rest", () => {
   assert.throws(() => ScoreModel.stretchNote(model, "vocal", 72, 8), /birleştir/);
 });
 
+test("lengthStep halves a note no longer than the step, down to a sixteenth", () => {
+  const model = verseModel(), sixteenth = Number(model.header.find((l) => l.startsWith("L:")).split("/")[1]) / 16;
+  const step = 2 * sixteenth;   // an eighth
+  const by = (dur, d) => ScoreModel.lengthStep(model, dur * sixteenth, d) / sixteenth;
+  assert.deepStrictEqual([by(4, -step), by(3, -step), by(2, -step), by(1, -step)], [-2, -2, -1, 0]);
+  assert.deepStrictEqual([by(1, step), by(2, step)], [1, 2]);
+});
+
+test("compile keeps fast repeated notes: an intro's on the instrument, sung ones with a syllable each", () => {
+  const abc = `X:1
+T:
+M:4/4
+L:1/16
+Q:1/4=110
+V: Vocal
+V: Ins
+K:C
+% intro
+V: Vocal
+cccdc2c2z8|
+V: Ins
+Z|
+% verse
+V: Vocal
+eeffg4z8|
+V: Ins
+Z|
+`;
+  const lyrics = "[Intro]\n\n[Verse]\nda da di di dum";
+  const onsets = (out, voice) => Timeline.build(out)[voice].map((n) => [n.u0, n.u1 - n.u0]);
+  const all = Arrange.compile({ abc, lyrics, map: [6, 7, 8, 9, 10] });
+  assert.deepStrictEqual(onsets(all.abc, "ins"), [[0, 1], [1, 1], [2, 1], [3, 1], [4, 2], [6, 2]]);
+  assert.deepStrictEqual(onsets(all.abc, "vocal"), [[16, 1], [17, 1], [18, 1], [19, 1], [20, 4]]);
+  // One syllable over two of them: one note.
+  const held = Arrange.compile({ abc, lyrics: "[Intro]\n\n[Verse]\nda di di dum", map: [6, 8, 9, 10] });
+  assert.deepStrictEqual(onsets(held.abc, "vocal"), [[16, 2], [18, 1], [19, 1], [20, 4]]);
+});
+
 test("joinNotes, splitNote and addAfter keep the rest of the melody", () => {
   const model = verseModel(), before = line(model);
   const joined = ScoreModel.joinNotes(model, "vocal", [64, 72]);
