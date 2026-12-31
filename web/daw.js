@@ -769,9 +769,9 @@ function askDaw(item, text, choices) {
   closeAskDaw();
   const box = el("div", "daw-ask");
   box.append(el("div", "daw-ask-text", null, text));
-  const row = el("div", "daw-ask-row");
+  const row = el("div", "daw-ask-row"), touch = matchMedia("(pointer: coarse)").matches;
   for (const choice of choices) {
-    const button = el("button", "btn small" + (choice.key === "Enter" ? " primary" : " ghost"), null, `${choice.label} (${choice.key === "Enter" ? "↵" : "Esc"})`);
+    const button = el("button", "btn small" + (choice.key === "Enter" ? " primary" : " ghost"), null, choice.label + (touch ? "" : ` (${choice.key === "Enter" ? "↵" : "Esc"})`));
     button.type = "button";
     button.onclick = () => { closeAskDaw(); choice.run(); };
     row.append(button);
@@ -781,8 +781,10 @@ function askDaw(item, text, choices) {
   cancel.title = "Vazgeç";
   cancel.onclick = () => { closeAskDaw(); renderDaw(); dawMsg(""); };
   box.append(row, cancel);
-  box.style.left = dawX(item.t0) + "px";
   daw.rollGeom.el.append(box);
+  // By the note, but all of it in view.
+  const scroll = $("daw-scroll"), right = scroll.scrollLeft + scroll.clientWidth - box.offsetWidth - 8;
+  box.style.left = Math.max(scroll.scrollLeft + DAW_LEFT + 4, Math.min(right, dawX(item.t0))) + "px";
   daw.ask = choices;
   box.querySelector(".btn.primary").focus({ preventScroll: true });
 }
@@ -830,6 +832,29 @@ function dragNoteEdge(event, box, left) {
   window.addEventListener("pointerup", up);
 }
 
+// A note dragged to start at `to` with the pitch `midi`. When notes come after it, the editor asks if
+// they move along (closing or opening the gap before it) or stay; the syllables keep their notes
+// either way. `hi`: the latest it can start with the next note staying.
+function moveDawNote(item, to, midi, hi) {
+  const notes = daw.tl[item.voice], after = notes.slice(notes.indexOf(item) + 1);
+  const apply = (along) => {
+    try {
+      const at = along ? to : Math.min(to, hi);
+      let { model } = daw, from = item.u0;
+      if (along) { model = ScoreModel.shiftFrom(model, item.voice, from, at - from).model; from = at; }
+      const result = ScoreModel.moveNote(model, item.voice, from, at, midi);
+      dawScore(result.model, { voice: item.voice, bar: result.sel.bar, k: result.sel.note }, null, daw.map);
+      if (along && !$("daw-msg").textContent) dawMsg(`Sonraki ${after.length} nota da ${after.some((n) => item.voice === "vocal" && isSungNote(n.number)) ? "sözleriyle birlikte " : ""}${to > item.u0 ? "ileri" : "geri"} kaydı.`);
+    } catch (error) { renderDaw(); dawMsg(error.message); }
+  };
+  if (to === item.u0 || !after.length) { apply(false); return; }
+  if (daw.ripple) { apply(true); return; }   // "Devamıyla" is the answer already
+  askDaw(item, "Sonraki notalar da birlikte taşınsın mı?", [
+    { label: "Evet, taşı", key: "Enter", run: () => apply(true) },
+    { label: "Hayır, yalnız bu nota", key: "Escape", run: () => (hi === item.u0 && to > hi && midi === item.midi ? (renderDaw(), dawMsg("Sağında yer yok; nota yerinde kaldı.")) : apply(false)) },
+  ]);
+}
+
 // The picked note and everything after it in its voice, `by` units on (or back).
 function shiftDawFrom(item, by) {
   if (scoreLocked()) return;
@@ -853,8 +878,10 @@ function insertDawBefore(item) {
 }
 
 // Dragging a note by its body: left/right on the step grid, up/down by semitones; it stays between
-// its neighbours, so the notes keep their order and their syllables. With Shift the note takes
-// everything after it along (left/right only). A click without a drag picks it.
+// its neighbours, so the notes keep their order and their syllables. Dropped at another time, the
+// editor asks whether what comes after moves along (moveDawNote); pulled sideways over the next note
+// it can only do that. With Shift everything after it comes along at once (left/right only). A click
+// without a drag picks it.
 function dragNote(event, box, item) {
   const x0 = event.clientX, y0 = event.clientY, along = event.shiftKey;
   const notes = daw.tl[item.voice], at = notes.indexOf(item);
@@ -870,7 +897,11 @@ function dragNote(event, box, item) {
     moved = true;
     closeAskDaw();
     const du = (e.clientX - x0) / daw.pps / daw.tl.perUnit;
-    to = Math.max(lo, Math.min(hi, item.u0 + Math.round(du / step) * step));
+    // On the grid, or right against a neighbour: a gap smaller than a step closes too.
+    const over = !along && at + 1 < notes.length && Math.abs(e.clientX - x0) > 2 * Math.abs(e.clientY - y0);
+    const want = item.u0 + du, most = over ? Infinity : hi;
+    to = [item.u0 + Math.round(du / step) * step, lo, hi].map((u) => Math.max(lo, Math.min(most, u)))
+      .reduce((best, u) => (Math.abs(u - want) < Math.abs(best - want) ? u : best));
     if (!along) {
       const pitch = Math.max(36, Math.min(96, item.midi - Math.round((e.clientY - y0) / row)));
       if (pitch !== midi) playPitch(pitch);
@@ -889,10 +920,7 @@ function dragNote(event, box, item) {
     if (!moved) { pickDawNote(item); return; }
     if (to === item.u0 && midi === item.midi) { renderDaw(); dawMsg(""); return; }
     if (along) { shiftDawFrom(item, to - item.u0); return; }
-    try {
-      const result = ScoreModel.moveNote(daw.model, item.voice, item.u0, to, midi);
-      dawScore(result.model, { voice: item.voice, bar: result.sel.bar, k: result.sel.note }, null, daw.map);
-    } catch (error) { renderDaw(); dawMsg(error.message); }
+    moveDawNote(item, to, midi, hi);
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
